@@ -1,0 +1,47 @@
+{
+  "name": "yxin",
+  "productName": "Y信",
+  "version": "0.1.0",
+  "description": "YChat（Y信）是一款在 macOS 上通过项目群聊组织多模型协作的本地桌面应用。",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/coderwhy/YChat.git"
+  },
+  "homepage": "https://github.com/coderwhy/YChat",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.cjs",
+  "packageManager": "npm@10.9.4",
+  "engines": {
+    "node": "^22.16.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify:electron-sqlite": "node scripts/verify-electron-sqlite.mjs",
+    "start": "electron .",
+    "preview": "electron-vite preview"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@swc/core": "1.16.32",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "electron-vite": "6.0.0",
+    "jsdom": "27.4.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

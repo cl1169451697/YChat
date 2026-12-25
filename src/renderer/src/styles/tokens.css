@@ -1,0 +1,228 @@
+:root {
+  /* === 左一：极窄图标导航栏 === */
+  --wx-rail-bg: #E7E6E4;                  /* 原图均值 #E7E6E4（macOS vibrancy 回退色） */
+  --wx-rail-border: #E0DFDD;              /* 左一与左二 1px 细分割线 */
+  --wx-rail-icon: #666664;                /* 未激活线性图标描边（实测 #676664） */
+  --wx-rail-icon-hover-bg: rgba(0, 0, 0, 0.05);
+  --wx-rail-icon-active: #07C160;         /* 激活图标微信绿（原图聊天实心绿） */
+
+  /* === 左二：会话 / 通讯录列表栏 === */
+  --wx-list-bg: #F2F2F3;                  /* 原图底色 #F1F1F3 */
+  --wx-list-border: #E7E7E7;              /* 左二与右侧 1px 细分割线 */
+  --wx-search-bg: #FBFBFB;                /* 顶部搜索输入框底色 */
+  --wx-search-border: #EAEAEA;            /* 搜索框极淡边框 */
+  --wx-search-placeholder: #9E9E9E;       /* 搜索占位文字与放大镜灰 */
+  --wx-list-hover: #EAEAEB;               /* 会话行 Hover 背景 */
+  --wx-list-selected: #06B783;            /* 微信 4.0 选中态标志绿块（原图均值 #06B783~#09B884） */
+  --wx-list-selected-text: #FFFFFF;       /* 选中态主标题纯白 */
+  --wx-list-selected-sub: rgba(255, 255, 255, 0.85); /* 选中态摘要白字 */
+  --wx-list-selected-meta: rgba(255, 255, 255, 0.76);/* 选中态时间与图标白字 */
+  --wx-text-primary: #191919;             /* 正文与未选中标题 */
+  --wx-text-secondary: #888888;           /* 列表消息摘要与副标 */
+  --wx-text-muted: #A5A4A8;               /* 列表时间戳（原图实测 #A5A4A8） */
+  --wx-icon-muted: #B8B8BC;               /* 静音铃铛/弱状态图标 */
+  --wx-badge-red: #FA5151;                /* 未读红点/计数红胶囊/警示前缀（原图 #FF5B4F） */
+  --wx-badge-text: #FFFFFF;
+
+  /* === 右侧：主聊天与名片区 === */
+  --wx-chat-bg: #FBFBFB;                  /* 主区全局底色（顶栏/横幅/时间线/输入区统一 #FBFBFB） */
+  --wx-header-bg: #FDFDFD;                /* 顶栏微亮底色 */
+  --wx-header-title: #111111;             /* 顶栏群名与成员数（实测 #06070A） */
+  --wx-divider: #EFEFEF;                  /* 横幅底线与轻量分隔线（实测 #F4F4F4~#EFEFEF） */
+  --wx-banner-text: #6E6E70;              /* 顶部轻量横幅正文（实测 #727274） */
+  --wx-timeline-time: #9B9B9D;            /* 消息时间线居中时间戳（实测 #9B9B9D） */
+
+  /* === 聊天气泡 === */
+  --wx-bubble-peer-bg: #F2F2F4;           /* 对方 AI 浅灰白气泡（原图实测 #F1F1F3~#F3F3F5） */
+  --wx-bubble-peer-text: #191919;
+  --wx-bubble-self-bg: #95EC69;           /* 己方微信绿气泡 */
+  --wx-bubble-self-hover: #8CE360;
+  --wx-bubble-self-text: #111111;         /* 己方绿气泡使用深色文字保证高对比度 */
+  --wx-bubble-quote-bg: #EFEFEF;          /* 气泡下方独立引用卡片底色 */
+  --wx-bubble-quote-text: #6E6E70;
+  --wx-mention-self-ink: #0B5D2A;         /* 己方绿气泡内 @提及 高亮字色 */
+  --wx-mention-peer-ink: #2B6CB0;         /* 预留/链接浅蓝 */
+
+  /* === 底部输入卡片与按钮 === */
+  --wx-composer-bg: #FBFBFB;              /* 输入卡片底色 */
+  --wx-composer-border: #E5E5E5;          /* 输入卡片 1px 外框（实测 #E4E4E4） */
+  --wx-composer-border-focus: #D0D0D2;
+  --wx-send-disabled-bg: #ECECEC;         /* 发送按钮置灰底（实测 #ECECEC） */
+  --wx-send-disabled-text: #B5B5B5;
+  --wx-send-active-bg: #07C160;           /* 发送按钮可用态微信绿 */
+  --wx-send-active-hover: #06AD56;
+  --wx-send-active-text: #FFFFFF;
+
+  /* === 状态语义色（克制用于锁态、健康点与停止待核实卡片） === */
+  --wx-status-ok: #07C160;                /* 可用 / 读锁 / 已完成 */
+  --wx-status-warn-bg: #FFF7E6;           /* 停止待核实 / 写锁提示浅底 */
+  --wx-status-warn-border: #FFD591;
+  --wx-status-warn-text: #B26A00;
+  --wx-status-err-bg: #FFF1F0;            /* 失败 / 阻塞提示浅底 */
+  --wx-status-err-border: #FFCCC7;
+  --wx-status-err-text: #D93025;
+
+  /* === 滚动条与浮层 === */
+  --wx-scrollbar-thumb: rgba(0, 0, 0, 0.22);       /* 实测 #BDBDBD */
+  --wx-scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
+  --wx-popover-bg: #FFFFFF;
+  --wx-popover-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05);
+
+  /* Window, navigation and list */
+  --wx-window-width: 1040px;
+  --wx-window-height: 720px;
+  --wx-window-min-width: 820px;
+  --wx-window-min-height: 540px;
+  --wx-window-radius: 12px;
+  --wx-traffic-safe-height: 40px;
+  --wx-rail-width: 64px;
+  --wx-rail-drag-height: 44px;
+  --wx-rail-avatar-top: 52px;
+  --wx-rail-dot: 8px;
+  --wx-rail-icon-size: 22px;
+  --wx-rail-hit: 36px;
+  --wx-rail-gap: 22px;
+  --wx-rail-bottom: 18px;
+  --wx-list-width: 240px;
+  --wx-list-min-width: 220px;
+  --wx-list-max-width: 320px;
+  --wx-list-limit: max(var(--wx-list-min-width), 100vw - var(--wx-rail-width) - var(--wx-chat-min-width));
+  --wx-list-row-height: 64px;
+  --wx-list-padding: 12px;
+  --wx-search-height: 26px;
+  --wx-search-radius: 6px;
+  --wx-search-gap: 8px;
+  --wx-chat-min-width: 520px;
+  --wx-header-height: 52px;
+  --wx-header-padding: 20px;
+  --wx-header-icon-size: 18px;
+  --wx-header-hit: 32px;
+  --wx-header-gap: 6px;
+  --wx-banner-height: 42px;
+  --wx-drawer-width: 280px;
+  --wx-scrollbar-width: 6px;
+  --wx-scrollbar-radius: 3px;
+
+  /* L1–L7 */
+  --wx-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  --wx-font-mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --wx-font-header: 600 15px/22px var(--wx-font-sans);
+  --wx-font-card: 600 18px/24px var(--wx-font-sans);
+  --wx-font-body: 400 14px/1.55 var(--wx-font-sans);
+  --wx-font-input: 400 14px/1.5 var(--wx-font-sans);
+  --wx-font-list: 500 13px/18px var(--wx-font-sans);
+  --wx-font-label: 400 12.5px/18px var(--wx-font-sans);
+  --wx-font-summary: 400 12px/17px var(--wx-font-sans);
+  --wx-font-meta: 400 11px/15px var(--wx-font-sans);
+  --wx-font-badge: 600 11px/15px var(--wx-font-sans);
+  --wx-list-badge-size: 10px;
+  --wx-badge-offset: -4px;
+  --wx-badge-height: 16px;
+
+  /* Avatars, directory, groups and member picker */
+  --wx-avatar-size: 36px;
+  --wx-avatar-radius: 6px;
+  --wx-contact-avatar-size: 34px;
+  --wx-mention-avatar-size: 24px;
+  --wx-mention-avatar-radius: 4px;
+  --wx-card-avatar-size: 60px;
+  --wx-card-avatar-radius: 8px;
+  --wx-member-avatar-size: 40px;
+  --wx-mosaic-bg: #E5E5E7;
+  --wx-mosaic-padding: 2px;
+  --wx-mosaic-gap: 1.5px;
+  --wx-mosaic-radius: 2px;
+  --wx-mosaic-single: 32px;
+  --wx-mosaic-double: 15.25px;
+  --wx-mosaic-triple: 9.67px;
+  --wx-service-width: 300px;
+  --wx-new-group-height: 44px;
+  --wx-new-group-icon: 30px;
+  --wx-group-height: 32px;
+  --wx-group-bg: #EFEFF1;
+  --wx-group-text: #7A7A7D;
+  --wx-group-drop-line: 2px;
+  --wx-contact-height: 50px;
+  --wx-engine-label: #999999;
+  --wx-card-padding: 36px 40px;
+  --wx-card-max-width: 520px;
+  --wx-profile-min-height: 96px;
+  --wx-card-action-gap: 16px;
+  --wx-card-action-width: 132px;
+  --wx-card-action-height: 36px;
+
+  /* Timeline and composer */
+  --wx-author-text: #8C8C8C;
+  --wx-bubble-max-width: min(68%, 560px);
+  --wx-bubble-radius: 8px;
+  --wx-bubble-padding: 9px 12px;
+  --wx-bubble-gap: 14px;
+  --wx-bubble-group-gap: 8px;
+  --wx-quote-gap: 4px;
+  --wx-quote-radius: 6px;
+  --wx-quote-padding: 5px 10px;
+  --wx-quote-highlight-time: 1.2s;
+  --wx-new-message-height: 30px;
+  --wx-new-message-radius: 15px;
+  --wx-composer-height: 130px;
+  --wx-composer-min-height: 112px;
+  --wx-composer-max-height: 240px;
+  --wx-composer-margin: 8px 12px 12px 12px;
+  --wx-composer-radius: 10px;
+  --wx-composer-quote-height: 28px;
+  --wx-composer-quote-margin: 8px 12px 0;
+  --wx-composer-quote-bg: #F1F1F3;
+  --wx-write-height: 30px;
+  --wx-write-margin: 6px 12px 0;
+  --wx-write-bg: #F0FBF5;
+  --wx-write-border: #BCEAD0;
+  --wx-mention-offset: 8px;
+  --wx-mention-width: 240px;
+  --wx-mention-max-height: 240px;
+  --wx-mention-radius: 8px;
+  --wx-toolbar-height: 38px;
+  --wx-toolbar-padding: 0 12px 8px;
+  --wx-send-width: 56px;
+  --wx-send-height: 28px;
+  --wx-send-radius: 6px;
+  --wx-confirm-width: 400px;
+  --wx-confirm-radius: 12px;
+  --wx-confirm-card-bg: #F7F7F8;
+  --wx-confirm-card-padding: 12px 14px;
+  --wx-confirm-card-radius: 8px;
+
+  /* === Phase 2: 顶部 42px 双槽横幅 === */
+  --wx-banner-slot-divider: #E5E5E7;
+  --wx-banner-announce-icon: #E8A825;
+
+  /* === Phase 2: 附件、文件卡与灯箱 === */
+  --wx-file-card-bg: #FFFFFF;
+  --wx-file-card-border: #E8E8EA;
+  --wx-file-card-width: 240px;
+  --wx-image-bubble-max: 240px;
+  --wx-image-bubble-min: 60px;
+  --wx-image-bubble-border: rgba(0, 0, 0, 0.06);
+  --wx-dropzone-bg: rgba(240, 251, 245, 0.92);
+  --wx-dropzone-border: #07C160;
+  --wx-lightbox-backdrop: rgba(0, 0, 0, 0.78);
+
+  /* === Phase 2: 折叠执行过程与 Diff 白卡 === */
+  --wx-trace-trigger-text: #8C8C8C;
+  --wx-trace-trigger-hover: #555555;
+  --wx-trace-panel-bg: #FAFAFB;
+  --wx-trace-panel-border: #EAEAEA;
+  --wx-diff-card-bg: #FFFFFF;
+  --wx-diff-card-border: #E6E6E8;
+  --wx-diff-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --wx-diff-add-bg: #EDFAF2;
+  --wx-diff-add-ink: #137333;
+  --wx-diff-del-bg: #FFF1F0;
+  --wx-diff-del-ink: #C5221F;
+  --wx-diff-hunk-bg: #F5F6F8;
+  --wx-diff-lineno: #A5A4A8;
+
+  /* === Phase 2: 角色记忆建议轻条 === */
+  --wx-memory-tip-bg: #F6F7F8;
+  --wx-memory-tip-border: #EAEAEF;
+  --wx-memory-tip-text: #5C5C60;
+}

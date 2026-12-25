@@ -1,0 +1,96 @@
+import { join } from 'node:path'
+import { app, BrowserWindow, protocol, session } from 'electron'
+import { AVATAR_SCHEME } from '@shared/contracts'
+import { registerIpc } from './ipc/register-ipc'
+import { AppRuntime } from './app-runtime'
+import { nativeWindow } from './ipc/native'
+import { allowClipboardWrite } from './ipc/permissions'
+import { APP_SCHEME, UI_URL, installProtocols } from './ipc/protocols'
+
+app.enableSandbox()
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: AVATAR_SCHEME, privileges: { secure: true } },
+])
+
+function rendererUrl(): string {
+  const dev = process.env.ELECTRON_RENDERER_URL
+  if (app.isPackaged || !import.meta.env.DEV || !dev) return UI_URL
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(dev)) throw new Error('Invalid local renderer URL')
+  return new URL(dev).href
+}
+
+let runtime: AppRuntime | undefined
+let page: ReturnType<Parameters<typeof installProtocols>[1]>
+let quitting = false
+
+function createWindow(host: AppRuntime): void {
+  const url = rendererUrl()
+  const win = new BrowserWindow({
+    width: 1040,
+    height: 720,
+    minWidth: 820,
+    minHeight: 540,
+    title: 'Y信',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 6, y: 12 },
+    backgroundColor: '#FBFBFB',
+    show: false,
+    webPreferences: {
+      partition: 'yxin-ui',
+      preload: join(__dirname, '../preload/index.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      webviewTag: false,
+    },
+  })
+  const contents = win.webContents
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', event => event.preventDefault())
+  contents.on('will-redirect', event => event.preventDefault())
+  contents.on('will-attach-webview', event => event.preventDefault())
+  const port = nativeWindow(win)
+  let scope = host.window(port)
+  page = { web: contents, url, resolveAvatar: id => scope.resolveAvatar(id),
+    resolveAttachment: ticket => scope.resolveAttachment(ticket) }
+  registerIpc(contents, url, scope.api, () => {
+    scope.dispose()
+    scope = host.window(port)
+    return scope.api
+  })
+  contents.once('destroyed', () => { scope.dispose(); page = undefined })
+  win.once('ready-to-show', () => win.show())
+  void win.loadURL(url).catch(() => {
+    console.error('Could not load Y信')
+    if (!win.isDestroyed()) win.destroy()
+  })
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else void app.whenReady().then(() => {
+  runtime = new AppRuntime(process.env.YXIN_DATA_DIR || join(app.getPath('userData'), 'yxin-data'))
+  const ui = session.fromPartition('yxin-ui')
+  ui.setPermissionRequestHandler((web, permission, callback, details) =>
+    callback(allowClipboardWrite(page, web, permission, details)))
+  ui.setPermissionCheckHandler((web, permission, origin, details) =>
+    allowClipboardWrite(page, web, permission, details, origin))
+  ui.on('will-download', event => event.preventDefault())
+  installProtocols(ui, () => page)
+  createWindow(runtime)
+}).catch(() => {
+  console.error('无法打开 Y信私有数据目录或窗口。')
+  app.quit()
+})
+app.on('window-all-closed', () => app.quit())
+app.on('before-quit', event => {
+  if (!runtime) return
+  event.preventDefault()
+  if (quitting) return
+  quitting = true
+  void runtime.dispose().catch(() => console.error('未能完成退出核实。')).finally(() => {
+    runtime = undefined
+    app.quit()
+  })
+})
