@@ -9,6 +9,7 @@ import {
 } from '@shared/contracts'
 import { EventJournal, changed } from '@main/conversations/events'
 import * as windows from '@main/platform/windows'
+import * as execution from '@main/drivers/process'
 import { EndpointHealthProbe } from '@main/drivers'
 import { YxinData } from '@main/storage'
 import { getEndpointHealthPresentation, getProviderDisplayName } from '@renderer/lib/format'
@@ -143,6 +144,29 @@ it('never probes an unsafe Claude executable or labels it uninstalled', async ()
     configRev: 1, cliPath, apiBase: null, credentialRef: null }
   expect(await probe.probe(endpoint)).toMatchObject({ cli: 'unknown', probeIssue: 'unsafe_executable', capabilities: [] })
   expect(check).not.toHaveBeenCalled()
+})
+
+it('keeps Windows version-only probes unknown and rejects a changed executable', async () => {
+  const cliPath = 'C:\\Tools\\claude.exe'
+  const endpoint: ModelEndpoint = { id: randomUUID(), provider: 'claude-code', model: 'default', rev: 1,
+    configRev: 1, cliPath, apiBase: null, credentialRef: null }
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+  const executable = vi.spyOn(execution, 'executable').mockReturnValue({ path: cliPath, fingerprint: 'original' })
+  const version = vi.spyOn(windows, 'fileVersion').mockReturnValue('2.0.0')
+  try {
+    const probe = new EndpointHealthProbe()
+    const health = await probe.probe(endpoint)
+    expect(health).toMatchObject({ cli: 'present', version: '2.0.0', auth: 'unknown', protocol: 'unknown', capabilities: [] })
+    expect(health.probeIssue).toBeUndefined()
+    expect(await probe.current(endpoint)).toEqual(health)
+    expect(version).toHaveBeenCalledOnce()
+    probe.invalidate(endpoint.id)
+    version.mockImplementationOnce(() => {
+      executable.mockReturnValue({ path: cliPath, fingerprint: 'changed' })
+      return '2.0.0'
+    })
+    await expect(probe.probe(endpoint)).rejects.toMatchObject({ status: 'STALE_GENERATION' })
+  } finally { version.mockRestore(); executable.mockRestore(); platform.mockRestore() }
 })
 
 it('requires independent trusted evidence before declaring Claude ready and caches only scoped image capability', async () => {

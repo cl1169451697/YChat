@@ -169,8 +169,9 @@ export class EndpointHealthProbe {
         }
       }
       if (process.platform === 'win32' && this.check === inspect) {
+        // This synchronous read runs before lookup installs its cache entry.
+        // lookup rechecks both the entry and executable before returning.
         health.version = fileVersion(file.path)
-        pinned()
         if (provider === 'antigravity' && health.version && !supportsAgy(health.version)) health.cli = 'unsupported'
         return health
       }
