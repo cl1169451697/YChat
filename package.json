@@ -23,7 +23,12 @@
     "test": "vitest run",
     "verify:electron-sqlite": "node scripts/verify-electron-sqlite.mjs",
     "start": "electron .",
-    "preview": "electron-vite preview"
+    "preview": "electron-vite preview",
+    "icons": "node scripts/packaging/icons.mjs",
+    "build:unpack": "npm run icons && npm run build && electron-builder --config electron-builder.config.cjs --mac --arm64 --dir --publish never",
+    "build:mac": "npm run icons && npm run build && electron-builder --config electron-builder.config.cjs --mac dmg --arm64 --publish never && node scripts/packaging/verify.mjs mac",
+    "build:mac:release": "node scripts/packaging/release.mjs",
+    "build:win": "npm run icons && npm run build && electron-builder --config electron-builder.config.cjs --win nsis portable --x64 -c.compression=store --publish never && node scripts/packaging/verify.mjs win"
   },
   "dependencies": {
     "react": "19.3.1",

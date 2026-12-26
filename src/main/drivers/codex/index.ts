@@ -1,3 +1,5 @@
+import { nestedPaths } from '../../platform/paths'
+import { owned } from '../../platform/files'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -66,10 +68,10 @@ export class CodexDriver extends ProtocolDriver {
     const images = this.images.map(bytes => {
       const dir = this.permit.image?.copyDirectory
       if (!dir || this.imageMismatch || realpathSync.native(dir) !== dir ||
-          dir.startsWith(this.permit.home + '/') || dir === this.permit.home)
+          nestedPaths(dir,this.permit.home))
         throw new DriverError('ATTACHMENT_UNSUPPORTED')
       const stat = lstatSync(dir)
-      if (!stat.isDirectory() || stat.uid !== process.getuid!() || (stat.mode & 0o077))
+      if (!stat.isDirectory() || !owned(dir,stat,0o077))
         throw new DriverError('ISOLATION_REQUIRED')
       const path = join(dir, randomUUID() + '.png')
       writeFileSync(path, bytes, { flag: 'wx', mode: 0o400, flush: true })

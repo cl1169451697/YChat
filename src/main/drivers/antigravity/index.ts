@@ -19,14 +19,14 @@ export class AntigravityDriver extends ProtocolDriver {
     const dirs = this.permit.agyData
     if (dirs) {
       const privateDir = (path: string) => isAbsolute(path) && resolve(path) === path &&
-        path !== this.permit.home && !relative(this.permit.home, path).startsWith('..')
+        path !== this.permit.home && !isAbsolute(relative(this.permit.home,path)) && !relative(this.permit.home, path).startsWith('..')
       if (!privateDir(dirs.appDataDir) || !privateDir(dirs.geminiDir) || dirs.appDataDir === dirs.geminiDir)
         throw new DriverError('ISOLATION_REQUIRED')
       // agy joins HOME / gemini-dir / app-data-dir. Absolute flags make
       // session/new fail with -32603 "must not be absolute" on macOS.
       const gemini = relative(this.permit.loginHome ?? this.permit.home, dirs.geminiDir)
       const data = relative(this.permit.home, dirs.appDataDir)
-      if (!gemini || gemini.startsWith('..') || data.includes('/')) throw new DriverError('ISOLATION_REQUIRED')
+      if (!gemini || isAbsolute(gemini) || gemini.startsWith('..') || /[\\/]/.test(data)) throw new DriverError('ISOLATION_REQUIRED')
       args.push('--app-data-dir', data, '--gemini-dir', gemini)
     }
     return args

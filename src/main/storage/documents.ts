@@ -3,7 +3,8 @@ import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { basename, join } from 'node:path'
+import { directorySync } from '../platform/files'
+import { basename, join, posix } from 'node:path'
 import { ErrorCode, isId, type DocPin, type Persona, type QuoteSnapshot } from '@shared/contracts'
 import { authorized, check, DataError, fail, revision, sha256, validText } from './errors'
 import type { YxinStore } from './store'
@@ -29,10 +30,7 @@ function intact(value: unknown): asserts value {
   check(value, ErrorCode.INTERNAL, '文档缺失或损坏，已暂停使用。')
 }
 
-export function syncDir(path: string) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-  try { fsyncSync(fd) } finally { closeSync(fd) }
-}
+export const syncDir = directorySync
 
 /** Committed pointers are authoritative. File I/O is outside SQLite transactions.
  * Call stage/commit/read helpers on the store queue. Never accept a renderer path. */
@@ -107,7 +105,7 @@ export class DocumentStore {
     renameSync(tmp, join(dir, name))
     syncDir(dir)
     this.s.options.fault?.('version-synced')
-    return { owner, kind, docId, version, sha256: sha256(bytes), relativePath: join('versions', docId, nonce, name) }
+    return { owner, kind, docId, version, sha256: sha256(bytes), relativePath: posix.join('versions', docId, nonce, name) }
   }
 
   private pending(docId: string, issue: 'damaged' | 'io' | 'conflict' | null = null) {
@@ -149,7 +147,7 @@ export class DocumentStore {
     for (const row of rows) {
       try {
         const nonce = row.relativePath.split('/')[2]
-        intact(isId(nonce) && row.relativePath === join('versions', row.docId, nonce, row.version + '-' + names[row.kind]))
+        intact(isId(nonce) && row.relativePath === posix.join('versions', row.docId, nonce, row.version + '-' + names[row.kind]))
         const versions = this.dir('versions', row.docId, nonce)
         for (const name of readdirSync(versions)) {
           if (!name.startsWith('.previous-')) continue
@@ -194,7 +192,7 @@ export class DocumentStore {
     const nonce = pin.relativePath.split('/')[2]
     intact(isId(owner) && isId(pin.docId) && isId(nonce))
     const name = pin.version + '-' + names[kind]
-    intact(pin.relativePath === join('versions', pin.docId, nonce, name))
+    intact(pin.relativePath === posix.join('versions', pin.docId, nonce, name))
     const versions = this.dir('versions', pin.docId, nonce)
     const bytes = this.bytes(join(versions, name))
     intact(bytes && sha256(bytes) === pin.sha256)

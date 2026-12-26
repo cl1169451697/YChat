@@ -1,3 +1,5 @@
+import { lstatSync } from 'node:fs'
+import { gitRuntime } from '../platform/paths'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { ErrorCode } from '@shared/contracts'
@@ -9,12 +11,14 @@ import { requireSafe, type Baseline } from '../workspace'
 // and validated leaf name travel on stdin. A failed proof never retries.
 const helper = String.raw`
 const fs = require('node:fs')
+const { join } = require('node:path')
 const { createHash } = require('node:crypto')
 const input = JSON.parse(fs.readFileSync(0, 'utf8'))
 function same(a, b) { return a.dev === b.dev && a.ino === b.ino }
 function check() {
   const stat = fs.statSync('.', {bigint:true})
-  if (!same(stat, fs.fstatSync(3, {bigint:true})) ||
+  if (stat.dev + ':' + stat.ino !== input.parentKey ||
+      (process.platform !== 'win32' && !same(stat, fs.fstatSync(3, {bigint:true}))) ||
       !same(stat, fs.lstatSync(input.parent, {bigint:true})) ||
       fs.realpathSync.native(input.parent) !== input.parent) throw Error()
 }
@@ -28,9 +32,9 @@ function unchanged() {
     return false
   const files = new Map(base.files.map(f => [f.path, f]))
   const dirs = new Map(Object.entries(base.directories))
-  const git = (...args) => require('node:child_process').execFileSync('/usr/bin/git',
-    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd: root, env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', HOME: '/var/empty',
+  const git = (...args) => require('node:child_process').execFileSync(input.runtime.git,
+    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + input.runtime.hooks, ...args],
+    { cwd: root, env: { ...input.runtime.env, GIT_CONFIG_NOSYSTEM: '1',
       GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
       timeout: 3000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   const metadata = fs.lstatSync(root + '/.git', {throwIfNoEntry:false})
@@ -45,9 +49,9 @@ function unchanged() {
     for (const name of fs.readdirSync(dir)) {
       if (name === '.git' || dir === input.parent && name === input.temp) continue
       const path = prefix + name
-      const stat = fs.lstatSync(dir + '/' + name, {bigint:true})
+      const stat = fs.lstatSync(join(dir,name), {bigint:true})
       if (stat.isDirectory()) {
-        if (dirs.get(path) !== key(stat) || !walk(dir + '/' + name, path + '/')) return false
+        if (dirs.get(path) !== key(stat) || !walk(join(dir,name), path + '/')) return false
         dirs.delete(path)
       } else {
         const before = files.get(path)
@@ -55,7 +59,7 @@ function unchanged() {
             before.mtime !== String(stat.mtimeNs) || before.ctime !== String(stat.ctimeNs)) return false
         if (before.sha256 !== null) {
           if (!stat.isFile() || stat.nlink !== 1n) return false
-          const fd = fs.openSync(dir + '/' + name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+          const fd = fs.openSync(join(dir,name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
           try {
             const opened = fs.fstatSync(fd, {bigint:true})
             if (!same(opened, stat) || opened.ctimeNs !== stat.ctimeNs ||
@@ -95,17 +99,21 @@ try {
 } finally {
   if (ours()) fs.unlinkSync(input.temp)
   fs.closeSync(fd)
-  fs.fsyncSync(3)
+  if (process.platform !== 'win32') fs.fsyncSync(3)
 }
 `
 
-export function publish(parent: string, name: string, dir: number, content: string, hash: string,
+export function publish(parent: string, name: string, dir: number | null, content: string, hash: string,
                         root: string, base: Baseline) {
   requireSafe(name && !name.startsWith('.') && !name.includes('/') && !name.includes('\\'))
+  const pin = lstatSync(parent,{ bigint:true })
+  const parentKey = pin.dev + ':' + pin.ino
+  requireSafe(parent === root ? parentKey === base.rootKey : Object.values(base.directories).includes(parentKey))
+  const runtime = gitRuntime()
   const { status } = spawnSync(process.execPath, ['-e', helper], {
-    cwd: parent, env: { ELECTRON_RUN_AS_NODE: '1' }, shell: false,
-    input: JSON.stringify({ parent, name, content, hash, root, base, temp: '.yxin-' + randomUUID() }),
-    stdio: ['pipe', 'ignore', 'ignore', dir], timeout: 5000, killSignal: 'SIGKILL',
+    cwd: parent, env: { ...runtime.env, ELECTRON_RUN_AS_NODE: '1' }, shell: false,
+    input: JSON.stringify({ parentKey, runtime, parent, name, content, hash, root, base, temp: '.yxin-' + randomUUID() }),
+    stdio: dir === null ? ['pipe','ignore','ignore'] : ['pipe', 'ignore', 'ignore', dir], timeout: 5000, killSignal: 'SIGKILL',
   })
   requireSafe(status !== 17, ErrorCode.BASE_CHANGED)
   requireSafe(status === 0, ErrorCode.STOP_UNVERIFIED)

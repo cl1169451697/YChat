@@ -1,3 +1,4 @@
+import { nestedPaths, pathKey } from '../platform/paths'
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -34,7 +35,7 @@ export class WorkspaceAccess {
     const workspace = this.data.workspaces.get(id)
     authorized(isId(workspace.grantRef))
     const identity = WorkspaceIdentity.resolve(workspace.canonicalPath)
-    check(identity.canonicalPath === workspace.canonicalPath && identity.physicalKey === workspace.physicalKey &&
+    check(pathKey(identity.canonicalPath) === pathKey(workspace.canonicalPath) && identity.physicalKey === workspace.physicalKey &&
       !identity.overlaps(this.privateRoot), ErrorCode.BASE_CHANGED)
     return { workspace, identity }
   }
@@ -74,8 +75,7 @@ export class WorkspaceAccess {
       for (const root of roots) {
         check(!identity.ancestors.includes(root.physicalKey), ErrorCode.LOCK_CONFLICT)
         const path = identity.canonicalPath
-        if (identity.physicalKey === root.physicalKey || path === root.canonicalPath ||
-          path.startsWith(root.canonicalPath + '/') || root.canonicalPath.startsWith(path + '/'))
+        if (identity.physicalKey === root.physicalKey || nestedPaths(path, root.canonicalPath))
           identity.checkBinding([this.bound(root.id).identity])
       }
       identity.verify()

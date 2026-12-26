@@ -1,3 +1,4 @@
+import { owned } from '../platform/files'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -60,8 +61,7 @@ export class WritePolicyGate {
         const stat = lstatSync(join(parent, file), { throwIfNoEntry: false })
         const aliases = readdirSync(parent).filter(name => pathKey(name) === pathKey(file))
         requireSafe(op === 'create' ? !aliases.length : aliases.length === 1 && aliases[0] === file)
-        requireSafe(op === 'create' ? !stat : stat?.isFile() && stat.nlink === 1 && stat.uid === process.getuid!() &&
-          !(stat.mode & 0o7111))
+        requireSafe(op === 'create' ? !stat : stat?.isFile() && stat.nlink === 1 && owned(join(parent,file),stat,0o7111))
         return stat ? stat.mode & 0o777 : 0o600
       })
       return { op, path, mode, before: old?.text ?? null, after: candidate.text,

@@ -1,3 +1,5 @@
+import { fileVersion } from '../platform/windows'
+import { windowsCandidates } from '../platform/cli'
 import { execFile } from 'node:child_process'
 import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -18,6 +20,7 @@ export function supportsAgy(version: string | null): boolean {
 }
 
 function candidates(engine: Engine) {
+  if (process.platform === 'win32') return windowsCandidates(engine)
   return [join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
     .map(dir => join(dir, ENGINE_COMMAND[engine]))
 }
@@ -164,6 +167,12 @@ export class EndpointHealthProbe {
           pinned()
           return attempt(args)
         }
+      }
+      if (process.platform === 'win32' && this.check === inspect) {
+        health.version = fileVersion(file.path)
+        pinned()
+        if (provider === 'antigravity' && health.version && !supportsAgy(health.version)) health.cli = 'unsupported'
+        return health
       }
       const raw = await check(['--version'])
       health.version = provider === 'claude-code'

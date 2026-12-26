@@ -1,3 +1,4 @@
+import { decodeCli, encodeCli, pathKey } from '../platform/paths'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { ErrorCode, isId, type EndpointHealth, type EndpointView, type ModelEndpoint } from '@shared/contracts'
@@ -19,7 +20,11 @@ export class EndpointStore {
   constructor(private readonly s: YxinStore) {}
 
   endpoint(id: string) {
-    return this.s.one<ModelEndpoint>("SELECT * FROM endpoints WHERE id=? AND provider IN ('codex','antigravity','claude-code')", id)
+    const row = this.s.one<ModelEndpoint>("SELECT * FROM endpoints WHERE id=? AND provider IN ('codex','antigravity','claude-code')", id)
+    if (process.platform === 'win32' && row.cliPath) {
+      try { row.cliPath = decodeCli(row.cliPath) } catch { row.cliPath = null }
+    }
+    return row
   }
 
   evidence(id: string, configRev: number) {
@@ -35,11 +40,16 @@ export class EndpointStore {
     return this.s.write(() => {
       const old = this.endpoint(id)
       revision(expectedConfigRev, old.configRev)
-      check(path === null || isAbsolute(path))
+      check(path === null || (process.platform === 'win32' ? path.length > 0 : isAbsolute(path)))
+      let stored = path
+      if (path && process.platform === 'win32') {
+        try { stored = encodeCli(path) } catch { check(false, ErrorCode.UNSAFE_PATH) }
+      }
       const rotated = scope !== undefined && path !== null &&
         (scope === null || !this.matchesScope(id, old.configRev, scope))
-      if (path !== old.cliPath || accountChanged || rotated) {
-        this.s.run('UPDATE endpoints SET cli_path=?,config_rev=config_rev+1,rev=rev+1 WHERE id=? AND rev=?', path, id, old.rev)
+      const same = path && old.cliPath ? pathKey(path) === pathKey(old.cliPath) : path === old.cliPath
+      if (!same || accountChanged || rotated) {
+        this.s.run('UPDATE endpoints SET cli_path=?,config_rev=config_rev+1,rev=rev+1 WHERE id=? AND rev=?', stored, id, old.rev)
         for (const { contactId } of this.s.all<{ contactId: string }>(
           'SELECT id contact_id FROM contacts WHERE endpoint_id=? AND archived_at IS NULL', id)) {
           invalidate(this.s, { contactId })
