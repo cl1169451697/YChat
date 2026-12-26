@@ -1,5 +1,5 @@
-import { closeSync, constants, fsyncSync, lstatSync, openSync, realpathSync } from 'node:fs'
-import { pathKey } from './paths'
+import { canonicalWindowsPath } from './windows-path'
+import { closeSync, constants, fsyncSync, lstatSync, openSync } from 'node:fs'
 import { privateAcl } from './windows'
 
 export function directorySync(path: string) {
@@ -8,7 +8,8 @@ export function directorySync(path: string) {
     // flushed separately. Verify namespace and rely on the durable intent
     // plus readback for recovery, never suppress a failed file flush.
     const st = lstatSync(path,{bigint:true})
-    if (!st.isDirectory() || !st.ino || pathKey(realpathSync.native(path)) !== pathKey(path)) throw Error('Directory changed')
+    if (!st.isDirectory() || !st.ino) throw Error('Directory changed')
+    canonicalWindowsPath(path)
     return
   }
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)

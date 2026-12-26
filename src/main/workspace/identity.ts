@@ -1,3 +1,4 @@
+import { canonicalWindowsPath } from '../platform/windows-path'
 import { drivePath, nestedPaths, pathKey } from '../platform/paths'
 import { localVolume } from '../platform/windows'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs'
@@ -24,8 +25,8 @@ export class WorkspaceIdentity {
       requireSafe(isAbsolute(path) && !/[\x00-\x1f]/.test(path))
       const windows = process.platform === 'win32'
       if (windows) path = drivePath(path)
-      const canonical = realpathSync.native(path)
-      if (windows) requireSafe(pathKey(canonical) === pathKey(path) && localVolume(canonical))
+      const canonical = windows ? canonicalWindowsPath(path) : realpathSync.native(path)
+      if (windows) requireSafe(localVolume(canonical))
       const aliases: string[] = []
       for (let item = path; item !== dirname(item); item = dirname(item)) {
         const stat = lstatSync(item, { bigint: true })

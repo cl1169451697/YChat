@@ -2,12 +2,14 @@ import { spawnSync } from 'node:child_process'
 import { lstatSync, realpathSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { drivePath, pathKey, system32, systemRoot } from './paths'
+import { canonicalWindowsPath } from './windows-path'
 
 export class WindowsInspectionError extends Error {}
+type Token = { user: string; owner: string }
 
 // PowerShell gets a fixed script. Keep user data out of command text, paths
 // out of diagnostics and account names out of all security decisions.
-function systemQuery(script: string, path = '', sid = '', operation = 'query') {
+function systemQuery(script: string, path = '', token?: Token, operation = 'query') {
   const dir = system32()
   const shell = win32.join(dir, 'WindowsPowerShell', 'v1.0')
   const root = systemRoot()
@@ -17,7 +19,8 @@ function systemQuery(script: string, path = '', sid = '', operation = 'query') {
       windowsHide: true, shell: false, cwd: dir, timeout: 5000, encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 2 ** 20,
       env: { SystemRoot: root, WINDIR: root, SystemDrive: root.slice(0, 2), PATH: dir,
-        PSModulePath: win32.join(shell,'Modules'), YCHAT_TARGET: path, YCHAT_SID: sid },
+        PSModulePath: win32.join(shell,'Modules'), YCHAT_TARGET: path,
+        YCHAT_SID: token?.user ?? '', YCHAT_OWNER_SID: token?.owner ?? '' },
     })
   if (result.error || result.status !== 0) {
     const diagnostic = (result.stderr || result.error?.message || 'no stderr')
@@ -31,11 +34,24 @@ function systemQuery(script: string, path = '', sid = '', operation = 'query') {
 
 // Use the .NET Framework security APIs directly. Get-Acl also constructs
 // provider objects and can trigger module discovery and name resolution.
-const identity = "$PSModuleAutoLoadingPreference='None';[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+const identity = `
+  $PSModuleAutoLoadingPreference='None'
+  $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+  $id.User.Value+'|'+$id.Owner.Value`
+
+function parseToken(value: string): Token {
+  const [user,owner,...extra] = value.split('|')
+  const valid = (sid: string) => /^S-1-\d+(?:-\d+)+$/.test(sid) &&
+    !['S-1-1-0','S-1-5-32-545','S-1-5-11','S-1-5-7','S-1-3-0'].includes(sid)
+  if (!user || !owner || extra.length || !valid(user) || !valid(owner))
+    throw new WindowsInspectionError('Invalid Windows token SID')
+  return { user, owner }
+}
+
 const restrict = `
   if (-not $directory -or [IO.Directory]::GetFileSystemEntries($path).Length) {throw 'Expected new empty data root'}
   $rules=[Security.AccessControl.DirectorySecurity]::new()
-  $rules.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;'+$me+')(A;OICI;FA;;;S-1-5-18)'),$access)
+  $rules.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;'+$userSid+')(A;OICI;FA;;;S-1-5-18)'),$access)
   $rules.SetAccessRuleProtection($true,$false)
   [IO.Directory]::SetAccessControl($path,$rules)
   $acl=[IO.Directory]::GetAccessControl($path,$sections)
@@ -45,51 +61,57 @@ function aclScript(create: boolean) {
   return `
     $PSModuleAutoLoadingPreference='None'
     $path=$env:YCHAT_TARGET
-    $me=$env:YCHAT_SID
+    $userSid=$env:YCHAT_SID
+    $ownerSid=$env:YCHAT_OWNER_SID
+    $owners=@($userSid,$ownerSid)
+    $allowed=$owners+@('S-1-5-18','S-1-5-32-544')
+    for ($p=$path; $p; $p=[IO.Path]::GetDirectoryName($p)) {
+      if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected reparse point'}
+    }
     $sid=[Security.Principal.SecurityIdentifier]
     $access=[Security.AccessControl.AccessControlSections]::Access
     $sections=$access -bor [Security.AccessControl.AccessControlSections]::Owner
     $directory=[IO.Directory]::Exists($path)
     $acl=if ($directory) {[IO.Directory]::GetAccessControl($path,$sections)} else {[IO.File]::GetAccessControl($path,$sections)}
-    if ($acl.GetOwner($sid).Value -ne $me) {throw 'Unexpected owner SID'}
+    if ($acl.GetOwner($sid).Value -notin $owners) {throw 'Unexpected owner SID'}
     ${create ? restrict : ''}
     $mine=$false
     foreach ($ace in $acl.GetAccessRules($true,$true,$sid)) {
       if ($ace.AccessControlType -ne 'Allow') {continue}
       $who=$ace.IdentityReference.Value
-      if ($who -notin @($me,'S-1-5-18','S-1-5-32-544','S-1-3-0')) {throw 'Unexpected allow SID'}
-      if ($who -eq $me -and -not ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) {
-        $mine=$true
-      }
+      $inheritOnly=$ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly
+      if ($inheritOnly -and $who -eq 'S-1-3-0') {continue}
+      if ($who -notin $allowed) {throw 'Unexpected allow SID'}
+      if ($who -in $owners -and -not $inheritOnly) {$mine=$true}
     }
-    if (-not $mine) {throw 'No current-user allow rule'}
+    if (-not $mine) {throw 'No token allow rule'}
     'ok'`
 }
 
 function stamp(path: string) {
   const st = lstatSync(path, { bigint:true })
-  if ((!st.isDirectory() && !(st.isFile() && st.nlink === 1n)) || !st.ino ||
-      pathKey(realpathSync.native(path),true) !== pathKey(path,true)) throw Error('Unsafe ACL target')
-  return { id: [st.dev, st.ino, st.birthtimeNs].join(':'), change: st.ctimeNs }
+  if (st.isSymbolicLink() || (!st.isDirectory() && !(st.isFile() && st.nlink === 1n)) || !st.ino)
+    throw Error('Unsafe ACL target')
+  const root = path === win32.parse(path).root
+  const canonical = root ? realpathSync.native(path) : canonicalWindowsPath(path)
+  if (root && pathKey(canonical,true) !== pathKey(path,true)) throw Error('Unexpected volume root')
+  return { id: [st.dev, st.ino, st.birthtimeNs].join(':'), change: st.ctimeNs, canonical }
 }
 
 export function windowsAccess(query = systemQuery, inspect = stamp) {
-  let sid: string | undefined
+  let token: Token | undefined
   const checked = new Map<string, ReturnType<typeof stamp>>()
   const volumes = new Map<string,string>()
   function checkAcl(raw: string, create = false) {
-    const path = drivePath(raw), key = pathKey(path,true)
+    const path = drivePath(raw)
     const before = inspect(path)
+    const key = pathKey(before.canonical,true)
     const cached = checked.get(key)
     if (!create && cached?.id === before.id && cached.change === before.change) return true
-    if (!sid) {
-      const value = query(identity, '', '', 'user SID')
-      if (!/^S-1-\d+(?:-\d+)+$/.test(value)) throw Error('Invalid Windows user SID')
-      sid = value
-    }
-    if (query(aclScript(create), path, sid, create ? 'initialize data ACL' : 'inspect ACL') !== 'ok') return false
+    token ??= parseToken(query(identity, '', undefined, 'token SIDs'))
+    if (query(aclScript(create), path, token, create ? 'initialize data ACL' : 'inspect ACL') !== 'ok') return false
     const after = inspect(path)
-    if (before.id !== after.id || (!create && before.change !== after.change)) return false
+    if (key !== pathKey(after.canonical,true) || before.id !== after.id || (!create && before.change !== after.change)) return false
     if (checked.size >= 2048) checked.clear()
     checked.set(key, after)
     return true
@@ -100,7 +122,7 @@ export function windowsAccess(query = systemQuery, inspect = stamp) {
     if (volumes.get(drive) === volumeId) return true
     if (query(`
       $d=[IO.DriveInfo]::new($env:YCHAT_TARGET)
-      if ($d.DriveType -eq 'Fixed' -and $d.DriveFormat -eq 'NTFS') {'ok'}`, drive, '', 'volume') !== 'ok') return false
+      if ($d.DriveType -eq 'Fixed' -and $d.DriveFormat -eq 'NTFS') {'ok'}`, drive, undefined, 'volume') !== 'ok') return false
     if (inspect(drive).id !== volumeId) return false
     volumes.set(drive,volumeId)
     return true

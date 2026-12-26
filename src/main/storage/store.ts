@@ -1,3 +1,4 @@
+import { canonicalWindowsPath } from '../platform/windows-path'
 import { lockDataRoot } from '../platform/root-lock'
 import { owned } from '../platform/files'
 import { drivePath, pathKey } from '../platform/paths'
@@ -63,8 +64,7 @@ export class YxinStore {
     const privateRoot = () => process.platform === 'win32' && created !== undefined
       ? initializeRoot(root) : owned(root, info, 0o077)
     check(info.isDirectory() && privateRoot(), ErrorCode.UNSAFE_PATH, '请选择私有数据目录。')
-    this.root = realpathSync.native(root)
-    if (process.platform === 'win32') check(pathKey(this.root) === pathKey(root), ErrorCode.UNSAFE_PATH)
+    this.root = process.platform === 'win32' ? canonicalWindowsPath(root) : realpathSync.native(root)
     check(!openRoots.has(pathKey(this.root)), ErrorCode.LOCK_CONFLICT, '私有库已打开，请复用当前连接。')
     this.now = options.now ?? Date.now
     const file = join(this.root, 'yxin.sqlite')

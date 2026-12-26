@@ -1,7 +1,8 @@
 import { directorySync } from '../platform/files'
+import { canonicalWindowsPath } from '../platform/windows-path'
 import { drivePath } from '../platform/paths'
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync, fsyncSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { ErrorCode, type FileMeta } from '@shared/contracts'
 import { checkJpeg, checkPng, png } from '../storage/avatars'
 import { protectedContent, protectedName } from '../storage/content'
@@ -69,6 +70,10 @@ function load(s: YxinStore, path: string, max: number) {
 
 export function install(s: YxinStore, path: string, ext: string, bytes: Buffer) {
   try {
+    if (process.platform === 'win32') {
+      drivePath(path)
+      path = join(canonicalWindowsPath(dirname(path)), basename(path))
+    }
     const dir = parent(s, path, true)
     pathSafe(extname(path).toLowerCase() === '.' + ext)
     const fd = process.platform === 'win32' ? null : openSync(dir.canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
@@ -187,6 +192,8 @@ export async function resize(bytes: Buffer, side: number, decoder = decode, jpeg
 
 export async function importFile(s: YxinStore, path: string, kind: 'text' | 'image', decoder?: AttachmentDecoder) {
   try {
+    // Check the expanded spelling too, so an 8.3 alias cannot hide a protected name.
+    if (process.platform === 'win32') path = canonicalWindowsPath(path)
     let name = basename(path).normalize('NFKC')
     const ext = extname(name).toLowerCase()
     safe(kind === 'image' ? ['.png', '.jpg', '.jpeg'].includes(ext) : extensions.has(ext.slice(1)))

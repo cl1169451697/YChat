@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import electron from 'electron'
 import { build } from 'vite'
 
 // Use the same TS driver, migration and ?raw SQL as the app, in a real browser process.
-const dir = mkdtempSync(join(tmpdir(), 'yxin-electron-'))
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'yxin-electron-')))
 try {
   await build({
     configFile: false,
