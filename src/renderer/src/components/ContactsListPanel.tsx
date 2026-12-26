@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ContactGroup, ContactView, EndpointView, Id } from '@shared/contracts'
+import type {
+  ContactGroup,
+  ContactView,
+  ContactViewV3,
+  EndpointView,
+  EndpointViewV3,
+  Id,
+} from '@shared/contracts'
 import {
-  getProviderDisplayName,
+  formatContactListEngineLabel,
+  getEndpointLabel,
   normalizeGroupNameKey,
   validateGroupName,
 } from '@renderer/lib/format'
@@ -19,8 +27,8 @@ import {
 type ContactsListPanelProps = {
   width: number
   groups: readonly ContactGroup[]
-  contacts: readonly ContactView[]
-  endpoints: readonly EndpointView[]
+  contacts: readonly (ContactViewV3 | ContactView)[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   selectedContactId: Id | null
   searchQuery: string
   onSearchChange: (q: string) => void
@@ -34,6 +42,7 @@ type ContactsListPanelProps = {
   onMoveContactToGroup: (contact: ContactView, targetGroupId: Id | null) => Promise<void>
   onRequestDeleteGroup: (group: ContactGroup, memberCount: number) => void
   onOpenCreateContact: (preset?: { groupId?: Id | null; endpointId?: Id; cloneHint?: boolean }) => void
+  onOpenAddApi?: () => void
 }
 
 export function ContactsListPanel({
@@ -54,6 +63,7 @@ export function ContactsListPanel({
   onMoveContactToGroup,
   onRequestDeleteGroup,
   onOpenCreateContact,
+  onOpenAddApi,
 }: ContactsListPanelProps) {
   const [plusOpen, setPlusOpen] = useState(false)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
@@ -115,7 +125,7 @@ export function ContactsListPanel({
     return contacts.filter((c) => {
       if (c.displayName.toLowerCase().includes(trimmed)) return true
       const ep = endpointById.get(c.endpointId)
-      if (ep && getProviderDisplayName(ep.provider).toLowerCase().includes(trimmed)) return true
+      if (ep && getEndpointLabel(ep).toLowerCase().includes(trimmed)) return true
       const grp = c.groupId ? groupById.get(c.groupId) : undefined
       if (grp && grp.name.toLowerCase().includes(trimmed)) return true
       if (!c.groupId && '未分组'.includes(trimmed)) return true
@@ -192,10 +202,15 @@ export function ContactsListPanel({
     setRenameError(null)
   }
 
-  const renderContactRow = (contact: ContactView) => {
+  const renderContactRow = (contact: ContactViewV3 | ContactView) => {
     const isSelected = contact.id === selectedContactId
     const ep = endpointById.get(contact.endpointId)
-    const engineName = ep ? getProviderDisplayName(ep.provider) : ''
+    const removed = 'endpointRemoved' in contact && contact.endpointRemoved
+    const engineName = removed
+      ? '需重选服务'
+      : ep
+        ? formatContactListEngineLabel(ep)
+        : ''
 
     return (
       <button
@@ -241,9 +256,13 @@ export function ContactsListPanel({
         </span>
         {engineName && (
           <span
-            className="shrink-0 text-[11px]"
+            className="shrink-0 text-[11px] truncate max-w-[96px]"
             style={{
-              color: isSelected ? 'var(--wx-list-selected-meta)' : 'var(--wx-engine-label)',
+              color: isSelected
+                ? 'var(--wx-list-selected-meta)'
+                : removed
+                  ? '#B26A00'
+                  : 'var(--wx-engine-label)',
             }}
           >
             {engineName}
@@ -356,6 +375,22 @@ export function ContactsListPanel({
               >
                 新建同类角色
               </button>
+              {onOpenAddApi && (
+                <>
+                  <div className="my-1 border-t border-[#EFEFEF]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPlusOpen(false)
+                      onOpenAddApi()
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
+                  >
+                    添加 API 模型服务
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

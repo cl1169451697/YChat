@@ -135,7 +135,7 @@
   --wx-mosaic-single: 32px;
   --wx-mosaic-double: 15.25px;
   --wx-mosaic-triple: 9.67px;
-  --wx-service-width: 300px;
+  --wx-service-width: 320px;
   --wx-new-group-height: 44px;
   --wx-new-group-icon: 30px;
   --wx-group-height: 32px;
@@ -225,4 +225,30 @@
   --wx-memory-tip-bg: #F6F7F8;
   --wx-memory-tip-border: #EAEAEF;
   --wx-memory-tip-text: #5C5C60;
+
+  /* === Phase 3: 首次开箱白卡 === */
+  --wx-onboarding-bg: #F5F5F5;
+  --wx-onboarding-card-bg: #FFFFFF;
+  --wx-onboarding-card-border: #EAEAEA;
+  --wx-onboarding-card-shadow: 0 8px 28px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.03);
+  --wx-onboarding-card-width: 520px;
+
+  /* === Phase 3: 服务浮层与 API 预设卡片 === */
+  --wx-api-modal-width: 460px;
+  --wx-preset-card-bg: #FAFAFB;
+  --wx-preset-card-border: #E8E8EA;
+  --wx-preset-card-active-bg: #F0FBF5;
+  --wx-preset-card-active-border: #07C160;
+
+  /* === Phase 3: 温和计费来源微标 === */
+  --wx-billing-cli-bg: #F2F2F3;
+  --wx-billing-cli-text: #6E6E70;
+  --wx-billing-api-bg: #FFF7E6;
+  --wx-billing-api-text: #9A6300;
+  --wx-billing-local-bg: #EFEFF1;
+  --wx-billing-local-text: #5C5C60;
+
+  /* === Phase 3: 长会话回底胶囊 === */
+  --wx-scroll-pill-shadow: 0 3px 12px rgba(0, 0, 0, 0.10), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --wx-scroll-pill-idle-text: #555555;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ErrorCode,
   MEMORY_PHRASES,
@@ -9,6 +9,7 @@ import {
   type Dispatch,
   type EndpointHealth,
   type EndpointView,
+  type EndpointViewV3,
   type ExecutionStepView,
   type ExecutionSummary,
   type Id,
@@ -16,14 +17,18 @@ import {
   type MessagePart,
   type MessageV2,
   type Phrase,
+  type QuoteSnapshot,
 } from '@shared/contracts'
 import {
   formatBytes,
   formatDurationMs,
   formatErrorCode,
+  formatMentionEngineLabel,
   formatTimelineTime,
   getProviderDisplayName,
+  isApiEndpoint,
   isEndpointReady,
+  isEndpointUsable,
   partsToPlainText,
   shouldShowTimestamp,
 } from '@renderer/lib/format'
@@ -33,15 +38,21 @@ import { AttachmentVisual } from './AttachmentVisual'
 import { ContactAvatar, UserAvatar, type AvatarMemberLookup } from './Avatar'
 import {
   AlertTriangleIcon,
+  ArrowDownIcon,
   CheckIcon,
   CopyIcon,
   DiffFileIcon,
+  DoubleArrowDownIcon,
   DownloadIcon,
   FileCardIcon,
   LightbulbIcon,
   ReplyQuoteIcon,
   StopSquareIcon,
 } from './Icons'
+
+const VIRTUALIZE_THRESHOLD = 200
+const ESTIMATED_ROW_HEIGHT = 92
+const OVERSCAN_PX = 720
 
 type MessageTimelineProps = {
   client?: YxinClient | undefined
@@ -52,12 +63,18 @@ type MessageTimelineProps = {
   runs: readonly TimelineRunView[]
   activeContacts: readonly ContactView[]
   groups: readonly ContactGroup[]
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health: readonly EndpointHealth[]
   resolveMember: AvatarMemberLookup
   preferRemoteProtocol: boolean
   highlightedMessageId: Id | null
+  hasMoreBefore?: boolean | undefined
+  hasMoreAfter?: boolean | undefined
+  loadingOlder?: boolean | undefined
+  onLoadOlder?: (() => Promise<void> | void) | undefined
+  onReturnToLatest?: (() => Promise<void> | void) | undefined
   onJumpToMessage: (messageId: Id) => void
+  onJumpToQuote?: ((quote: QuoteSnapshot) => Promise<void> | void) | undefined
   onQuoteMessage: (message: MessageV2) => void
   onQuoteAttachment?: ((message: MessageV2, attachment: Attachment) => void) | undefined
   onSaveAttachmentToGroup?: ((attachment: Attachment) => Promise<void>) | undefined
@@ -878,7 +895,13 @@ export function MessageTimeline({
   resolveMember,
   preferRemoteProtocol,
   highlightedMessageId,
+  hasMoreBefore = false,
+  hasMoreAfter = false,
+  loadingOlder = false,
+  onLoadOlder,
+  onReturnToLatest,
   onJumpToMessage,
+  onJumpToQuote,
   onQuoteMessage,
   onQuoteAttachment,
   onSaveAttachmentToGroup,
@@ -896,8 +919,18 @@ export function MessageTimeline({
 }: MessageTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const msgRefs = useRef<Map<Id, HTMLDivElement>>(new Map())
-  const prevCountRef = useRef(messages.length)
+  const heightCacheRef = useRef<Map<Id, number>>(new Map())
+  const seenMsgIdsRef = useRef<Set<Id>>(new Set(messages.map((m) => m.id)))
+  const prevFirstSeqRef = useRef<number | null>(messages[0]?.msgSeq ?? null)
+  const prevLastSeqRef = useRef<number | null>(messages[messages.length - 1]?.msgSeq ?? null)
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null)
+  const lastRequestedCursorRef = useRef<number | null>(null)
   const [unseenCount, setUnseenCount] = useState(0)
+  const [farFromBottom, setFarFromBottom] = useState(false)
+  const [viewportMetrics, setViewportMetrics] = useState<{ scrollTop: number; height: number }>({
+    scrollTop: 0,
+    height: 640,
+  })
   // A refreshed snapshot removes accepted suggestions immediately. Keep the
   // receipt outside the strip, which may already be unmounted when IPC resolves.
   const [written, setWritten] = useState<{ messageId: Id; suggestion: MemorySuggestion } | null>(null)
@@ -949,41 +982,101 @@ export function MessageTimeline({
 
   const resolveName = (contactId: Id): string => resolveMember(contactId).displayName
 
-  useEffect(() => {
+  // Reset scroll & tracking cleanly when switching chats
+  useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el) return
-    el.scrollTop = messages.length ? el.scrollHeight : 0
-    prevCountRef.current = messages.length
+    seenMsgIdsRef.current = new Set(messages.map((m) => m.id))
+    prevFirstSeqRef.current = messages[0]?.msgSeq ?? null
+    prevLastSeqRef.current = messages[messages.length - 1]?.msgSeq ?? null
+    prependAnchorRef.current = null
+    lastRequestedCursorRef.current = null
+    heightCacheRef.current.clear()
     setUnseenCount(0)
+    setFarFromBottom(false)
+    if (el) {
+      el.scrollTop = messages.length ? el.scrollHeight : 0
+      setViewportMetrics({ scrollTop: el.scrollTop, height: el.clientHeight || 640 })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId])
 
-  useEffect(() => {
+  // Anchor compensation on prepend (listBefore) + tail follow/unseen tracking (never steals scroll!)
+  useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el) return
-    const delta = messages.length - prevCountRef.current
-    prevCountRef.current = messages.length
+    const firstSeq = messages[0]?.msgSeq ?? null
+    const lastSeq = messages[messages.length - 1]?.msgSeq ?? null
+    const prevFirst = prevFirstSeqRef.current
+    const prevLast = prevLastSeqRef.current
 
     if (!messages.length) {
-      el.scrollTop = 0
+      prevFirstSeqRef.current = null
+      prevLastSeqRef.current = null
+      seenMsgIdsRef.current.clear()
+      if (el) el.scrollTop = 0
       setUnseenCount(0)
+      setFarFromBottom(false)
       return
     }
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    if (delta > 0 && distFromBottom > 120) {
-      setUnseenCount((c) => c + delta)
-    } else if (delta !== 0) {
-      el.scrollTop = el.scrollHeight
+
+    // 1. Prepend detected (older history loaded via listBefore) -> exact scroll compensation
+    if (
+      el &&
+      firstSeq !== null &&
+      prevFirst !== null &&
+      firstSeq < prevFirst &&
+      prependAnchorRef.current !== null
+    ) {
+      const anchor = prependAnchorRef.current
+      prependAnchorRef.current = null
+      const heightDiff = el.scrollHeight - anchor.scrollHeight
+      if (heightDiff > 0) {
+        el.scrollTop = anchor.scrollTop + heightDiff
+      }
+      for (const m of messages) seenMsgIdsRef.current.add(m.id)
+      prevFirstSeqRef.current = firstSeq
+      prevLastSeqRef.current = lastSeq
+      lastRequestedCursorRef.current = null
+      return
     }
-  }, [messages.length])
+
+    // 2. Remote segment jump (loadAround) -> do NOT auto-scroll to bottom
+    if (hasMoreAfter) {
+      for (const m of messages) seenMsgIdsRef.current.add(m.id)
+      prevFirstSeqRef.current = firstSeq
+      prevLastSeqRef.current = lastSeq
+      return
+    }
+
+    // 3. New tail messages arrived (ignore streaming deltas on existing IDs)
+    let newTailCount = 0
+    if (prevLast !== null && lastSeq !== null && lastSeq > prevLast) {
+      for (const m of messages) {
+        if (m.msgSeq > prevLast && !seenMsgIdsRef.current.has(m.id)) {
+          newTailCount += 1
+        }
+      }
+    }
+    for (const m of messages) seenMsgIdsRef.current.add(m.id)
+    prevFirstSeqRef.current = firstSeq
+    prevLastSeqRef.current = lastSeq
+
+    if (newTailCount > 0 && el) {
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      if (distFromBottom > 120) {
+        setUnseenCount((c) => c + newTailCount)
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+    }
+  }, [hasMoreAfter, messages])
 
   useEffect(() => {
     if (!highlightedMessageId) return
     const target = msgRefs.current.get(highlightedMessageId)
-    if (target) {
+    if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
-  }, [highlightedMessageId])
+  }, [highlightedMessageId, messages])
 
   useEffect(() => {
     const closeMenu = () => setContextMenu(null)
@@ -998,50 +1091,179 @@ export function MessageTimeline({
     }
   }, [])
 
-  const scrollToBottom = () => {
+  const triggerLoadOlder = useCallback(() => {
+    if (!onLoadOlder || !hasMoreBefore || loadingOlder) return
+    const oldestSeq = messages[0]?.msgSeq ?? null
+    if (oldestSeq !== null && lastRequestedCursorRef.current === oldestSeq) return
+    lastRequestedCursorRef.current = oldestSeq
+    const el = scrollRef.current
+    if (el) {
+      prependAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+      }
+    }
+    void onLoadOlder()
+  }, [hasMoreBefore, loadingOlder, messages, onLoadOlder])
+
+  const scrollToBottom = async () => {
+    if (hasMoreAfter && onReturnToLatest) {
+      await onReturnToLatest()
+      requestAnimationFrame(() => {
+        const el = scrollRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      })
+      setUnseenCount(0)
+      setFarFromBottom(false)
+      return
+    }
     const el = scrollRef.current
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
     setUnseenCount(0)
+    setFarFromBottom(false)
   }
 
-  // Only show unready service banner for non-optional unready endpoints (or if NO endpoint is ready)
-  const anyReady = endpoints.some((ep) => isEndpointReady(healthById.get(ep.id)))
-  const unreadyEndpoints = endpoints.filter((ep) => {
-    const h = healthById.get(ep.id)
-    if (isEndpointReady(h)) return false
-    if (anyReady && ep.provider === 'claude-code' && (h?.probeIssue === 'NOT_INSTALLED' || h?.cli === 'missing')) {
-      return false
+  // Variable-height windowing strictly when > 200 messages are loaded (ui-spec §3.3 & arch §7.1)
+  const shouldWindow = messages.length > VIRTUALIZE_THRESHOLD
+  const windowSlice = useMemo(() => {
+    if (!shouldWindow) {
+      return { start: 0, end: messages.length, topPad: 0, bottomPad: 0 }
     }
-    return true
-  })
+    const heights = messages.map((m) => heightCacheRef.current.get(m.id) ?? ESTIMATED_ROW_HEIGHT)
+    const viewTop = Math.max(0, viewportMetrics.scrollTop - OVERSCAN_PX)
+    const viewBottom = viewportMetrics.scrollTop + viewportMetrics.height + OVERSCAN_PX
+
+    let acc = 0
+    let start = 0
+    let topPad = 0
+    while (start < messages.length && acc + heights[start]! < viewTop) {
+      acc += heights[start]!
+      topPad = acc
+      start += 1
+    }
+    let end = start
+    while (end < messages.length && acc < viewBottom) {
+      acc += heights[end]!
+      end += 1
+    }
+    // Always keep highlighted message mounted for cross-page jump targeting
+    if (highlightedMessageId) {
+      const hiIdx = messages.findIndex((m) => m.id === highlightedMessageId)
+      if (hiIdx >= 0 && (hiIdx < start || hiIdx >= end)) {
+        start = Math.max(0, hiIdx - 12)
+        end = Math.min(messages.length, hiIdx + 13)
+        topPad = heights.slice(0, start).reduce((a, b) => a + b, 0)
+      }
+    }
+    const bottomPad = heights.slice(end).reduce((a, b) => a + b, 0)
+    return { start, end, topPad, bottomPad }
+  }, [highlightedMessageId, messages, shouldWindow, viewportMetrics.height, viewportMetrics.scrollTop])
+
+  const visibleMessages = useMemo(
+    () => (shouldWindow ? messages.slice(windowSlice.start, windowSlice.end) : messages),
+    [messages, shouldWindow, windowSlice.end, windowSlice.start],
+  )
+
+  // Only show unready service banner when 0 services are usable (never annoy pure API users for missing CLIs)
+  const anyUsable = endpoints.some((ep) => isEndpointUsable(ep, healthById.get(ep.id)))
+  const unreadyEndpoints = anyUsable
+    ? []
+    : endpoints.filter((ep) => {
+        if (isApiEndpoint(ep)) return false
+        const h = healthById.get(ep.id)
+        if (isEndpointReady(h)) return false
+        if (ep.provider === 'claude-code' && (h?.probeIssue === 'NOT_INSTALLED' || h?.cli === 'missing')) {
+          return false
+        }
+        return true
+      })
+
+  const showScrollPill = unseenCount > 0 || farFromBottom || hasMoreAfter
+  const unseenPillLabel = unseenCount > 99 ? '99+' : String(unseenCount)
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
-      {unseenCount > 0 && (
+      {/* 1:1 macOS WeChat 4.0 top-right floating capsule (unseen count or return-to-bottom) */}
+      {showScrollPill && (
         <button
           type="button"
-          onClick={scrollToBottom}
-          className="wx-popover absolute right-[20px] top-[12px] z-20 px-3.5 flex items-center gap-1 text-[12px] font-medium text-[#07C160] hover:bg-[#F7FBF8] cursor-pointer"
+          data-testid="timeline-scroll-pill"
+          onClick={() => void scrollToBottom()}
+          className={`absolute right-[20px] top-[12px] z-20 px-3 flex items-center gap-1.5 text-[12px] font-medium bg-white transition-all duration-150 cursor-pointer ${
+            unseenCount > 0
+              ? 'text-[#07C160] hover:bg-[#F5FBF7]'
+              : 'hover:text-[#191919] hover:bg-[#F7F7F8]'
+          }`}
           style={{
             height: 'var(--wx-new-message-height)',
             borderRadius: 'var(--wx-new-message-radius)',
+            boxShadow: 'var(--wx-scroll-pill-shadow)',
+            color: unseenCount > 0 ? '#07C160' : 'var(--wx-scroll-pill-idle-text)',
           }}
         >
-          <span>↓ {unseenCount} 条新消息</span>
+          {unseenCount > 0 ? (
+            <>
+              <DoubleArrowDownIcon size={13} className="shrink-0" />
+              <span>{unseenPillLabel} 条新消息</span>
+            </>
+          ) : (
+            <>
+              <ArrowDownIcon size={13} className="shrink-0" />
+              <span>回到底部</span>
+            </>
+          )}
         </button>
       )}
 
       <div
         ref={scrollRef}
+        data-testid="message-timeline-scroll"
         onScroll={(e) => {
           const el = e.currentTarget
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 60 && unseenCount > 0) {
-            setUnseenCount(0)
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+          if (distFromBottom < 60 && !hasMoreAfter) {
+            if (unseenCount > 0) setUnseenCount(0)
+            if (farFromBottom) setFarFromBottom(false)
+          } else {
+            const nextFar = distFromBottom > 400
+            if (nextFar !== farFromBottom) setFarFromBottom(nextFar)
+          }
+          if (el.scrollTop <= 120 && hasMoreBefore && !loadingOlder) {
+            triggerLoadOlder()
+          }
+          if (shouldWindow) {
+            setViewportMetrics({ scrollTop: el.scrollTop, height: el.clientHeight || 640 })
           }
         }}
         className={`wx-scroll flex-1 px-[20px] py-[14px] ${messages.length ? '' : 'flex flex-col'}`}
       >
+        {/* History pagination header strip */}
+        {messages.length > 0 && (hasMoreBefore || loadingOlder || onLoadOlder) && (
+          <div className="mb-3 flex items-center justify-center">
+            {loadingOlder ? (
+              <div className="h-[28px] px-3 flex items-center text-[11.5px] text-[#8C8C8C]">
+                正在加载更早消息…
+              </div>
+            ) : hasMoreBefore && onLoadOlder ? (
+              <button
+                type="button"
+                onClick={triggerLoadOlder}
+                className="h-[28px] px-3 rounded-full text-[12px] text-[#07C160] hover:bg-[#EDF9F2] transition-colors cursor-pointer"
+              >
+                查看更早消息
+              </button>
+            ) : !hasMoreBefore ? (
+              <div className="h-[24px] flex items-center text-[11.5px] text-[#A5A4A8] select-none">
+                以上为全部聊天记录
+              </div>
+            ) : null}
+          </div>
+        )}
         {unreadyEndpoints.length > 0 && (
           <div className="mb-4 mx-auto max-w-[520px] rounded-[10px] border border-[#EAEAEA] bg-white px-4 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -1072,7 +1294,11 @@ export function MessageTimeline({
           </div>
         ) : (
           <div>
-            {messages.map((msg, idx) => {
+            {shouldWindow && windowSlice.topPad > 0 && (
+              <div style={{ height: windowSlice.topPad }} aria-hidden="true" />
+            )}
+            {visibleMessages.map((msg, localIdx) => {
+              const idx = windowSlice.start + localIdx
               const prev = idx > 0 ? messages[idx - 1] : undefined
               const showTime = shouldShowTimestamp(prev ? prev.createdAt : null, msg.createdAt)
               const sameAuthorAsPrev =
@@ -1097,7 +1323,7 @@ export function MessageTimeline({
                 activeContact && duplicateNames.has(activeContact.displayName)
                   ? (() => {
                       const ep = endpointById.get(activeContact.endpointId)
-                      return ep ? getProviderDisplayName(ep.provider) : null
+                      return ep ? formatMentionEngineLabel(ep) : null
                     })()
                   : null
 
@@ -1135,8 +1361,14 @@ export function MessageTimeline({
                 <div
                   key={msg.id}
                   ref={(node) => {
-                    if (node) msgRefs.current.set(msg.id, node)
-                    else msgRefs.current.delete(msg.id)
+                    if (node) {
+                      msgRefs.current.set(msg.id, node)
+                      if (shouldWindow && node.offsetHeight > 0) {
+                        heightCacheRef.current.set(msg.id, node.offsetHeight)
+                      }
+                    } else {
+                      msgRefs.current.delete(msg.id)
+                    }
                   }}
                   className={isHighlighted ? 'wx-quote-flash' : undefined}
                   style={{
@@ -1408,7 +1640,10 @@ export function MessageTimeline({
                       {msg.quote && (
                         <button
                           type="button"
-                          onClick={() => onJumpToMessage(msg.quote!.sourceMessageId)}
+                          onClick={() => {
+                            if (onJumpToQuote) void onJumpToQuote(msg.quote!)
+                            else onJumpToMessage(msg.quote!.sourceMessageId)
+                          }}
                           className="mt-[4px] text-left cursor-pointer hover:brightness-[0.97] transition"
                           style={{
                             backgroundColor: 'var(--wx-bubble-quote-bg)',
@@ -1531,6 +1766,9 @@ export function MessageTimeline({
                 </div>
               )
             })}
+            {shouldWindow && windowSlice.bottomPad > 0 && (
+              <div style={{ height: windowSlice.bottomPad }} aria-hidden="true" />
+            )}
           </div>
         )}
       </div>

@@ -1,20 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ErrorCode,
+  type ApiView,
   type ContactGroup,
   type ContactInput,
   type ContactView,
+  type ContactViewV3,
   type EndpointHealth,
   type EndpointView,
+  type EndpointViewV3,
   type Id,
   type MemoryConflict,
+  type Platform,
   type Rev,
 } from '@shared/contracts'
 import {
+  formatEndpointSelectOption,
   formatErrorCode,
   formatTimelineTime,
+  getApiHealthPresentation,
+  getBillingKind,
+  getBillingMeta,
   getEndpointHealthPresentation,
   getProviderDisplayName,
+  isApiEndpoint,
+  isCliEndpoint,
 } from '@renderer/lib/format'
 import type { YxinClient } from '@renderer/lib/yxin-client'
 import { ContactAvatar } from './Avatar'
@@ -28,10 +38,11 @@ import {
 } from './Icons'
 
 type ContactDetailCardProps = {
+  platform?: Platform
   client: YxinClient
-  contact: ContactView
+  contact: ContactViewV3 | ContactView
   groups: readonly ContactGroup[]
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health: readonly EndpointHealth[]
   presetAvatars: readonly Id[]
   preferRemoteProtocol: boolean
@@ -44,6 +55,7 @@ type ContactDetailCardProps = {
 }
 
 export function ContactDetailCard({
+  platform = 'darwin',
   client,
   contact,
   groups,
@@ -153,9 +165,50 @@ export function ContactDetailCard({
   }, [contact.id, memoryOpen])
 
   const endpoint = endpoints.find((ep) => ep.id === contact.endpointId)
+  const isEndpointRemoved =
+    ('endpointRemoved' in contact && contact.endpointRemoved) || !endpoint
   const epHealth = health.find((h) => h.endpointId === contact.endpointId)
-  const epPres = endpoint ? getEndpointHealthPresentation(endpoint, epHealth) : null
-  const epReady = Boolean(epPres?.ready)
+  const epCliPres =
+    endpoint && !isApiEndpoint(endpoint)
+      ? getEndpointHealthPresentation(endpoint, epHealth)
+      : null
+  const epApiPres = endpoint && isApiEndpoint(endpoint) ? getApiHealthPresentation(endpoint) : null
+  const epReady = endpoint
+    ? isApiEndpoint(endpoint)
+      ? Boolean(epApiPres?.usable)
+      : Boolean(epCliPres?.ready)
+    : false
+  const epBillingMeta = endpoint ? getBillingMeta(getBillingKind(endpoint)) : null
+
+  const cliOptions = useMemo(() => endpoints.filter(isCliEndpoint), [endpoints])
+  const cloudApiOptions = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'api_payg',
+      ),
+    [endpoints],
+  )
+  const localModelOptions = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'local_model',
+      ),
+    [endpoints],
+  )
+
+  const pendingEndpoint = pendingEndpointId
+    ? endpoints.find((ep) => ep.id === pendingEndpointId)
+    : undefined
+  const currentBillingKind = endpoint ? getBillingKind(endpoint) : null
+  const pendingBillingKind = pendingEndpoint ? getBillingKind(pendingEndpoint) : null
+  const billingCrossNotice =
+    pendingBillingKind && pendingBillingKind !== currentBillingKind
+      ? pendingBillingKind === 'api_payg'
+        ? '切换后该角色将改用 API 按量计费（费用以服务商账单为准），并开启新上下文。'
+        : pendingBillingKind === 'local_model'
+          ? '切换后该角色将改用本地模型服务，并开启新上下文。'
+          : '切换后该角色将改用本机工具账号（用量和费用以服务方显示为准），并开启新上下文。'
+      : '切换底层服务后，后续对话将开启新的上下文会话。'
 
   const conflictLineDiff = useMemo(() => {
     if (!externalConflict) return null
@@ -345,8 +398,12 @@ export function ContactDetailCard({
     >
       {/* Clean 52px drag header */}
       <header
-        className="window-drag shrink-0 flex items-center justify-end px-[20px]"
-        style={{ height: 'var(--wx-header-height)' }}
+        className="window-drag shrink-0 flex items-center justify-end"
+        style={{
+          height: 'var(--wx-header-height)',
+          paddingLeft: 20,
+          paddingRight: platform === 'win32' ? 128 : 20,
+        }}
       >
         <div ref={menuRef} className="no-drag relative">
           <button
@@ -510,26 +567,60 @@ export function ContactDetailCard({
                 </div>
               )}
 
-              <div className="mt-1.5 flex items-center gap-2 text-[12.5px] text-[#7A7A7D]">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12.5px] text-[#7A7A7D]">
                 <span
                   className="inline-block w-[7px] h-[7px] rounded-full shrink-0"
                   style={{
-                    backgroundColor: epReady
-                      ? '#07C160'
-                      : epPres?.notInstalled
-                        ? '#A5A4A8'
-                        : '#E69B00',
+                    backgroundColor: isEndpointRemoved
+                      ? '#E69B00'
+                      : epReady
+                        ? '#07C160'
+                        : epCliPres?.notInstalled
+                          ? '#A5A4A8'
+                          : '#E69B00',
                   }}
                 />
-                <span>
-                  服务：{endpoint ? getProviderDisplayName(endpoint.provider) : '未指定'} · 默认模型
-                </span>
-                <span className="text-[#A5A4A8]">
-                  （{epReady ? '已就绪' : epPres?.notInstalled ? '未安装' : '待检测或登录'}）
-                </span>
+                {isEndpointRemoved ? (
+                  <span className="text-[#B26A00] font-medium">
+                    原 API 服务已移除，请选择新的底层服务
+                  </span>
+                ) : endpoint && isApiEndpoint(endpoint) ? (
+                  <>
+                    <span>
+                      服务：{endpoint.label} · {endpoint.model} ·
+                    </span>
+                    {epBillingMeta && (
+                      <span
+                        className="px-1.5 py-[1px] rounded-[4px] text-[11px] font-medium"
+                        style={{ backgroundColor: epBillingMeta.bg, color: epBillingMeta.text }}
+                      >
+                        {epBillingMeta.cardBadge}
+                      </span>
+                    )}
+                    <span className="text-[#A5A4A8]">（{epApiPres?.badge ?? '未测试'}）</span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      服务：{endpoint ? getProviderDisplayName(endpoint.provider) : '未指定'} · 本机账号
+                    </span>
+                    <span className="text-[#A5A4A8]">
+                      （{epReady ? '已就绪' : epCliPres?.notInstalled ? '未安装' : '待检测或登录'}）
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
+
+          {isEndpointRemoved && (
+            <div
+              role="alert"
+              className="mt-4 px-3 py-2.5 rounded-[8px] text-[12px] bg-[#FFF7E6] border border-[#FFD591] text-[#8C5600]"
+            >
+              原 API 服务已移除，历史聊天记录与独立记忆仍完整保留。请在下方「底层服务」中重新选择服务以恢复对话。
+            </div>
+          )}
 
           {profileNotice && (
             <div className="mt-4 px-3 py-2 rounded-[8px] text-[12px] bg-[#FFF1F0] border border-[#FFCCC7] text-[#D93025]">
@@ -567,28 +658,56 @@ export function ContactDetailCard({
               </label>
               <select
                 id="contact-endpoint-select"
-                value={pendingEndpointId ?? contact.endpointId}
+                value={pendingEndpointId ?? (isEndpointRemoved ? '__removed__' : contact.endpointId)}
                 onChange={(e) => {
                   const nextId = e.target.value
-                  if (nextId !== contact.endpointId) {
+                  if (nextId !== '__removed__' && nextId !== contact.endpointId) {
                     setPendingEndpointId(nextId)
                   }
                 }}
-                className="w-[220px] h-[32px] px-2.5 rounded-[6px] bg-white border border-[#E5E5E5] text-[13px] text-[#191919] focus:outline-none focus:border-[#07C160]"
+                className="w-[240px] h-[32px] px-2.5 rounded-[6px] bg-white border border-[#E5E5E5] text-[13px] text-[#191919] focus:outline-none focus:border-[#07C160]"
               >
-                {endpoints.map((ep) => (
-                  <option key={ep.id} value={ep.id}>
-                    {getProviderDisplayName(ep.provider)}
-                    {getEndpointHealthPresentation(ep, health.find(h => h.endpointId === ep.id)).notInstalled
-                      ? '（未安装）' : '（默认）'}
+                {isEndpointRemoved && (
+                  <option value="__removed__" disabled>
+                    原服务已移除（请重新选择）
                   </option>
-                ))}
+                )}
+                {cliOptions.length > 0 && (
+                  <optgroup label="本机工具（随本机账号）">
+                    {cliOptions.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(
+                          ep,
+                          health.find((h) => h.endpointId === ep.id),
+                        )}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {cloudApiOptions.length > 0 && (
+                  <optgroup label="API 服务（按量计费）">
+                    {cloudApiOptions.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(ep)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {localModelOptions.length > 0 && (
+                  <optgroup label="本地模型">
+                    {localModelOptions.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(ep)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </div>
 
             {pendingEndpointId && (
               <div className="rounded-[8px] px-3 py-2.5 bg-[#FFF7E6] border border-[#FFD591] text-[12px] text-[#8C5600] flex items-center justify-between gap-3">
-                <span>切换底层服务后，后续对话将开启新的上下文会话。</span>
+                <span>{billingCrossNotice}</span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"

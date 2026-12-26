@@ -4,6 +4,7 @@ import {
   type ContactGroup,
   type ContactView,
   type EndpointView,
+  type EndpointViewV3,
   type FileMeta,
   type Id,
   type MessagePart,
@@ -27,7 +28,7 @@ import {
 import {
   formatBytes,
   formatErrorCode,
-  getProviderDisplayName,
+  formatMentionEngineLabel,
   partsToPlainText,
   validateRelativeCreatePath,
 } from '@renderer/lib/format'
@@ -60,7 +61,7 @@ type ComposerCardProps = {
   disabledReason: string | null
   groupMembers: readonly ContactView[]
   groups: readonly ContactGroup[]
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   resolveMember: AvatarMemberLookup
   preferRemoteProtocol: boolean
   quotedMessage: MessageV2 | null
@@ -179,7 +180,7 @@ export function ComposerCard({
       const grp = m.groupId ? groupById.get(m.groupId)?.name ?? '' : '未分组'
       if (grp.toLowerCase().includes(q)) return true
       const ep = endpointById.get(m.endpointId)
-      if (ep && getProviderDisplayName(ep.provider).toLowerCase().includes(q)) return true
+      if (ep && formatMentionEngineLabel(ep).toLowerCase().includes(q)) return true
       return false
     })
   }, [chatKind, endpointById, groupById, groupMembers, mentionMenu.query])
@@ -491,7 +492,7 @@ export function ComposerCard({
                   ? (groupById.get(member.groupId)?.name ?? '未分组')
                   : '未分组'
                 const ep = endpointById.get(member.endpointId)
-                const engineLabel = ep ? getProviderDisplayName(ep.provider) : ''
+                const engineLabel = ep ? formatMentionEngineLabel(ep) : ''
                 const isDup = duplicateNames.has(member.displayName)
 
                 return (

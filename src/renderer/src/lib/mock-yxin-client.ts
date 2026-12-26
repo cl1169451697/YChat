@@ -1,36 +1,55 @@
 import {
+  API_PRESETS,
   ErrorCode,
+  HISTORY_PAGE_MAX,
+  HISTORY_PAGE_SIZE,
+  HISTORY_RADIUS,
+  HISTORY_RADIUS_MAX,
   MEMORY_PHRASES,
+  SKIP_METADATA_MESSAGE,
   type Accepted,
   type AnnouncementView,
-  type ApiV2 as Api,
+  type ApiDraft,
+  type ApiIssue,
+  type ApiV3 as Api,
+  type ApiView,
+  type AppInfo,
   type ArchivedContactView,
   type Attachment,
   type ChatSummaryV2 as ChatSummary,
   type ChatsChangedListener,
+  type CliView,
   type ContactChange,
   type ContactGroup,
   type ContactView,
+  type ContactViewV3,
   type Conversation,
+  type CreateApi,
+  type DeleteReview,
   type DiffPage,
   type DiffSummary,
   type Dispatch,
+  type Disposition,
   type Drift,
   type EndpointHealth,
-  type EndpointView,
+  type EndpointViewV3,
   type ExecutionStepView,
   type ExecutionSummary,
   type Failure,
   type FileMeta,
   type GroupFile,
+  type HistoryPage,
   type Id,
   type LockState,
   type Member,
   type MemoryConflict,
   type MemorySuggestion,
+  type MenuAction,
   type MessagePart,
   type MessageV2,
+  type Onboarding,
   type Phrase,
+  type Platform,
   type Preference,
   type PreviewVariant,
   type QuoteSnapshot,
@@ -41,7 +60,10 @@ import {
   type RunEventListener,
   type RunState,
   type RunView,
-  type SnapshotV2 as Snapshot,
+  type Scan,
+  type SnapshotV3 as Snapshot,
+  type TestResult,
+  type WindowState,
   type WorkspaceBlockInspection,
   type WorkspaceView,
 } from '@shared/contracts'
@@ -72,9 +94,20 @@ export type MockWriteConfirmRequest = {
   previewText: string
 }
 
+export const MOCK_LONG_CHAT_ID: Id = '00000000-0000-4000-8000-000000000601'
+export const MOCK_API_DEEPSEEK_ID: Id = '00000000-0000-4000-8000-000000000014'
+export const MOCK_API_OLLAMA_ID: Id = '00000000-0000-4000-8000-000000000015'
+export const MOCK_CONTACT_DEEPSEEK_ID: Id = '00000000-0000-4000-8000-000000000137'
+
 export type MockWriteConfirmHandler = (request: MockWriteConfirmRequest) => Promise<boolean>
 
-export type MockScenario = 'default' | 'unlogged' | 'empty'
+export type MockScenario =
+  | 'default'
+  | 'unlogged'
+  | 'empty'
+  | 'onboarding'
+  | 'onboarding-empty'
+  | 'long'
 
 type InternalDispatch = Dispatch & { patch: boolean }
 type InternalRun = RunView & { manuallyReviewed: boolean }
@@ -191,9 +224,38 @@ function detectLocalPreference(text: string): { preference: Preference; content:
   return null
 }
 
+function validateApiUrl(apiBase: string, access: 'https-key' | 'loopback-none'): boolean {
+  const trimmed = apiBase.trim()
+  if (!trimmed || trimmed !== apiBase || /[?#\\%]/.test(trimmed) || !/^[\x21-\x7e]{1,2048}$/.test(trimmed)) {
+    return false
+  }
+  if (access === 'loopback-none') {
+    if (!/^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}(?:\/|$)/.test(trimmed)) return false
+  } else {
+    if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9]\d{0,4})?(?:\/|$)/.test(trimmed)) {
+      return false
+    }
+  }
+  try {
+    const url = new URL(trimmed)
+    if (/\.(localhost|local|internal|home|lan)$/.test(url.hostname)) return false
+    return /^([/][a-zA-Z0-9_~-][a-zA-Z0-9_.~-]*)*[/]?$/.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
 export class MockYxinClient implements Api {
-  private endpoints: EndpointView[] = []
+  private cliEndpoints: CliView[] = []
+  private apiEndpoints: ApiView[] = []
+  private archivedApiIds = new Set<Id>()
   private health = new Map<Id, EndpointHealth>()
+  private onboardingState: Onboarding = {
+    required: false,
+    completedAt: Date.now() - 86_400_000,
+    version: 1,
+    scan: { status: 'done', items: [] },
+  }
   private groupList: ContactGroup[] = []
   private contactList: ContactView[] = []
   private archivedContacts: ArchivedContactView[] = []
@@ -208,19 +270,115 @@ export class MockYxinClient implements Api {
   private diffDetails = new Map<Id, InternalDiffDetail>()
   private rollbackChecks = new Map<Id, { diffId: Id; expiresAt: number }>()
   private stopReviewTickets = new Map<Id, { chatId: Id; runId: Id; generation: number; workspaceId: Id; expiresAt: number }>()
+  private deleteReviews = new Map<Id, { endpointId: Id; rev: Rev; disposition: Disposition; expiresAt: number }>()
   private blockSimulations = new Map<Id, InternalBlockSimulation>()
   private chatListeners = new Map<Id, Set<RunEventListener>>()
   private globalListeners = new Set<ChatsChangedListener>()
+  private menuActionListeners = new Set<(action: MenuAction) => void>()
+  private windowStateListeners = new Set<(state: WindowState) => void>()
   private activeTimers = new Map<Id, ReturnType<typeof setTimeout>[]>()
   private writeConfirmHandler: MockWriteConfirmHandler | null = null
+  private apiTestOverride: ((target: { apiBase: string; model: string; hasBadKey?: boolean }) => Result<TestResult> | null) | null = null
   private pickCursor = 0
   private dirPickCursor = 0
   private assetPickCursor = 0
   private readonly streamDelayMs: number
+  private platform: Platform
+  private isMaximized = false
+  private readonly version = '0.2.0'
+  private windowActionLog: ('minimize' | 'toggleMaximize' | 'close')[] = []
 
-  constructor(options?: { scenario?: MockScenario; streamDelayMs?: number }) {
+  constructor(options?: { scenario?: MockScenario; platform?: Platform; streamDelayMs?: number }) {
     this.streamDelayMs = options?.streamDelayMs ?? 240
+    this.platform = options?.platform ?? 'darwin'
     this.seed(options?.scenario ?? 'default')
+  }
+
+  public getInitialPlatform(): Platform {
+    return this.platform
+  }
+
+  public getWindowActionsForTest(): readonly ('minimize' | 'toggleMaximize' | 'close')[] {
+    return [...this.windowActionLog]
+  }
+
+  public emitMenuActionForTest(action: MenuAction): void {
+    for (const listener of this.menuActionListeners) {
+      listener(action)
+    }
+  }
+
+  public setWindowMaximizedForTest(next: boolean): void {
+    this.isMaximized = next
+    for (const listener of this.windowStateListeners) {
+      listener({ isMaximized: next })
+    }
+  }
+
+  public setApiTestOverrideForTest(
+    override: ((target: { apiBase: string; model: string; hasBadKey?: boolean }) => Result<TestResult> | null) | null,
+  ): void {
+    this.apiTestOverride = override
+  }
+
+  /** Test/demo helper: push a new peer message to a chat (e.g., to test unseen capsule while scrolled up). */
+  public pushIncomingMessageForTest(chatId: Id, text: string, authorContactId?: Id): MessageV2 | null {
+    const entry = this.chats.get(chatId)
+    if (!entry) return null
+    const contact = authorContactId
+      ? this.contactList.find((c) => c.id === authorContactId)
+      : this.contactList[0]
+    const msgSeq = entry.chat.nextMsgSeq
+    const now = Date.now()
+    entry.chat = { ...entry.chat, nextMsgSeq: msgSeq + 1 }
+    const msg: MessageV2 = {
+      id: makeMockId(),
+      chatId,
+      msgSeq,
+      clientMsgId: null,
+      authorContactId: contact?.id ?? null,
+      authorName: contact?.displayName ?? '老张',
+      createdAt: now,
+      rev: 1,
+      state: 'complete',
+      parts: [{ kind: 'text', text }],
+      quote: null,
+      attachments: [],
+      quotedAttachments: [],
+      executionSummary: null,
+      diffSummary: null,
+      suggestion: null,
+    }
+    entry.messages.push(msg)
+    entry.lastAt = now
+    const eventSeq = entry.chat.nextEventSeq
+    this.emitChatEvent(chatId, {
+      v: 1,
+      chatId,
+      eventSeq,
+      at: now,
+      runId: null,
+      generation: null,
+      sourceSeq: null,
+      kind: 'chat.changed',
+      payload: { reason: 'accepted', rev: entry.chat.rev },
+    })
+    this.notifyGlobal()
+    return msg
+  }
+
+  private get allActiveEndpoints(): EndpointViewV3[] {
+    return [
+      ...this.cliEndpoints,
+      ...this.apiEndpoints.filter((ep) => ep.archivedAt === null),
+    ]
+  }
+
+  private projectContact(c: ContactView): ContactViewV3 {
+    const endpointRemoved =
+      this.archivedApiIds.has(c.endpointId) ||
+      !this.allActiveEndpoints.some((ep) => ep.id === c.endpointId)
+    return { ...c, endpointRemoved }
   }
 
   public setWriteConfirmHandler(handler: MockWriteConfirmHandler | null): void {
@@ -322,22 +480,53 @@ export class MockYxinClient implements Api {
     const epAgyId = '00000000-0000-4000-8000-000000000012'
     const epClaudeId = '00000000-0000-4000-8000-000000000013'
 
-    this.endpoints = [
-      { id: epCodexId, provider: 'codex', model: 'default', configRev: 2 },
-      { id: epAgyId, provider: 'antigravity', model: 'default', configRev: 2 },
-      { id: epClaudeId, provider: 'claude-code', model: 'default', configRev: 1 },
+    this.cliEndpoints = [
+      {
+        id: epCodexId,
+        provider: 'codex',
+        model: 'default',
+        configRev: 2,
+        rev: 2,
+        label: 'Codex',
+        billingKind: 'local_subscription',
+        optional: true,
+        previouslyVerified: scenario !== 'unlogged' && scenario !== 'onboarding-empty',
+      },
+      {
+        id: epAgyId,
+        provider: 'antigravity',
+        model: 'default',
+        configRev: 2,
+        rev: 2,
+        label: 'Antigravity',
+        billingKind: 'local_subscription',
+        optional: true,
+        previouslyVerified: scenario !== 'unlogged' && scenario !== 'onboarding-empty',
+      },
+      {
+        id: epClaudeId,
+        provider: 'claude-code',
+        model: 'default',
+        configRev: 1,
+        rev: 1,
+        label: 'Claude Code',
+        billingKind: 'local_subscription',
+        optional: true,
+        previouslyVerified: false,
+      },
     ]
 
-    if (scenario === 'unlogged') {
+    if (scenario === 'unlogged' || scenario === 'onboarding-empty') {
       this.health.set(epCodexId, {
         endpointId: epCodexId,
         configRev: 2,
-        checkedAt: null,
+        checkedAt: scenario === 'onboarding-empty' ? now - 10_000 : null,
         version: null,
-        cli: 'unknown',
+        cli: scenario === 'onboarding-empty' ? 'missing' : 'unknown',
         auth: 'unknown',
         protocol: 'unknown',
         capabilities: [],
+        ...(scenario === 'onboarding-empty' ? { probeIssue: 'NOT_INSTALLED' as const } : {}),
       })
       this.health.set(epAgyId, {
         endpointId: epAgyId,
@@ -394,8 +583,81 @@ export class MockYxinClient implements Api {
       })
     }
 
+    const scanItems = this.cliEndpoints
+      .map((ep) => this.health.get(ep.id))
+      .filter((h): h is EndpointHealth => Boolean(h))
+
+    if (scenario === 'onboarding' || scenario === 'onboarding-empty') {
+      this.onboardingState = {
+        required: true,
+        completedAt: null,
+        version: 1,
+        scan: { status: 'done', items: scanItems },
+      }
+      return
+    }
+
+    this.onboardingState = {
+      required: false,
+      completedAt: now - 86_400_000,
+      version: 1,
+      scan: { status: 'done', items: scanItems },
+    }
+
     if (scenario === 'empty') {
       return
+    }
+
+    // Seed sample Phase 3 API endpoints for default / long scenarios (never in unlogged so unlogged stays 0 usable!)
+    if (scenario === 'default' || scenario === 'long') {
+      this.apiEndpoints = [
+        {
+          id: MOCK_API_DEEPSEEK_ID,
+          provider: 'api',
+          label: 'DeepSeek',
+          apiBase: API_PRESETS.deepseek.apiBase,
+          model: 'deepseek-chat',
+          apiPreset: 'deepseek',
+          apiProtocol: 'openai-compatible',
+          access: 'https-key',
+          billingKind: 'api_payg',
+          secretPreview: '…9f3a',
+          hasKey: true,
+          rev: 1,
+          configRev: 1,
+          archivedAt: null,
+          health: {
+            endpointId: MOCK_API_DEEPSEEK_ID,
+            configRev: 1,
+            checkedAt: now - 90_000,
+            state: 'ready',
+            issue: null,
+          },
+        },
+        {
+          id: MOCK_API_OLLAMA_ID,
+          provider: 'api',
+          label: '本地 Ollama',
+          apiBase: API_PRESETS.ollama.apiBase,
+          model: 'qwen2.5-coder:7b',
+          apiPreset: 'ollama',
+          apiProtocol: 'openai-compatible',
+          access: 'loopback-none',
+          billingKind: 'local_model',
+          secretPreview: null,
+          hasKey: false,
+          rev: 1,
+          configRev: 1,
+          archivedAt: null,
+          health: {
+            endpointId: MOCK_API_OLLAMA_ID,
+            configRev: 1,
+            checkedAt: now - 90_000,
+            state: 'metadata-ok',
+            issue: null,
+          },
+        },
+      ]
     }
 
     const grpDevId = '00000000-0000-4000-8000-000000000021'
@@ -507,6 +769,21 @@ export class MockYxinClient implements Api {
         rev: 1,
         instructions: '你是轻量文档助手，负责整理会议纪要、待办清单与对外说明。',
       },
+      ...(scenario === 'default' || scenario === 'long'
+        ? [
+            {
+              id: MOCK_CONTACT_DEEPSEEK_ID,
+              endpointId: MOCK_API_DEEPSEEK_ID,
+              groupId: grpProductId,
+              displayName: '深度助手',
+              avatarAssetId: MOCK_PRESET_AVATARS[3] ?? null,
+              sortKey: 2048,
+              archivedAt: null,
+              rev: 1,
+              instructions: '你是产品方案与逻辑梳理助手（通过 DeepSeek API 按量计费）。',
+            },
+          ]
+        : []),
     ]
 
     this.archivedContacts = [
@@ -549,6 +826,13 @@ export class MockYxinClient implements Api {
     this.memories.set(cSuSu, { memory: '- 界面文案面向普通用户，避免工程黑话。', rev: 1, conflict: null })
     this.memories.set(cXiaoKe, { memory: '- 输出方案前先列出假设与影响范围。', rev: 1, conflict: null })
     this.memories.set(cZhouZhou, { memory: '', rev: 1, conflict: null })
+    if (scenario === 'default' || scenario === 'long') {
+      this.memories.set(MOCK_CONTACT_DEEPSEEK_ID, {
+        memory: '- 回答结构清晰，先结论后依据。',
+        rev: 1,
+        conflict: null,
+      })
+    }
 
     // Workspaces
     const wsDemoId = '00000000-0000-4000-8000-000000000002'
@@ -1429,6 +1713,94 @@ export class MockYxinClient implements Api {
       events: [],
       lastAt: now - 86_400_000 * 2,
     })
+
+    // Phase 3 Long-Session Fixture (620 messages, with cross-page quote in msg #620 -> msg #15)
+    const longMessages: MessageV2[] = []
+    const totalLongMessages = 620
+    const longStartAt = now - totalLongMessages * 60_000
+    const targetQuoteMsgId: Id = '00000000-0000-4000-8000-00000006000f'
+    for (let seq = 1; seq <= totalLongMessages; seq++) {
+      const id: Id =
+        `00000000-0000-4000-8000-${(0x000000060000 + seq).toString(16).padStart(12, '0')}`
+      const isSelf = seq % 3 === 1
+      const authorContactId = isSelf ? null : seq % 3 === 2 ? cLaoZhangDev : cXiaoLin
+      const authorName = isSelf ? '我' : seq % 3 === 2 ? '老张' : '小林'
+      const text =
+        seq === 15
+          ? '【第 15 条关键结论】分页游标采用 msg_seq 排他向前查询，首屏仅加载最新 50 条。'
+          : seq === totalLongMessages
+            ? '我们回顾一下最早第 15 条的游标分页结论，确认 600+ 长会话切换零卡顿。'
+            : `长会话历史记录 #${seq}：${isSelf ? '同步需求细节与边界确认。' : '已核对上下文并给出分段建议。'}`
+      longMessages.push({
+        id,
+        chatId: MOCK_LONG_CHAT_ID,
+        msgSeq: seq,
+        clientMsgId: null,
+        authorContactId,
+        authorName,
+        createdAt: longStartAt + seq * 60_000,
+        rev: 1,
+        state: 'complete',
+        parts: [{ kind: 'text', text }],
+        quote:
+          seq === totalLongMessages
+            ? {
+                sourceMessageId: targetQuoteMsgId,
+                sourceMsgSeq: 15,
+                sourceRev: 1,
+                authorContactId: cLaoZhangDev,
+                authorName: '老张',
+                parts: [
+                  {
+                    kind: 'text',
+                    text: '【第 15 条关键结论】分页游标采用 msg_seq 排他向前查询，首屏仅加载最新 50 条。',
+                  },
+                ],
+                capturedAt: longStartAt + 15 * 60_000,
+                codeVersionId: null,
+              }
+            : null,
+        attachments: [],
+        quotedAttachments: [],
+        executionSummary: null,
+        diffSummary: null,
+        suggestion: null,
+      })
+    }
+
+    const wsLongId: Id = '00000000-0000-4000-8000-000000000602'
+    this.workspaces.set(wsLongId, {
+      id: wsLongId,
+      displayPath: '…/long-history',
+      bindingRev: 1,
+      lockState: 'idle',
+    })
+    this.chats.set(MOCK_LONG_CHAT_ID, {
+      chat: {
+        id: MOCK_LONG_CHAT_ID,
+        kind: 'project',
+        title: '600+ 长会话归档群',
+        dmContactId: null,
+        workspaceId: wsLongId,
+        memberRev: 1,
+        rev: 1,
+        nextMsgSeq: totalLongMessages + 1,
+        nextEventSeq: 10,
+        lastReadMsgSeq: totalLongMessages,
+      },
+      workspaceId: wsLongId,
+      announcement: null,
+      groupFiles: [],
+      members: [
+        { chatId: MOCK_LONG_CHAT_ID, contactId: cLaoZhangDev, joinedSeq: 1, leftSeq: null, rev: 1 },
+        { chatId: MOCK_LONG_CHAT_ID, contactId: cXiaoLin, joinedSeq: 1, leftSeq: null, rev: 1 },
+      ],
+      messages: longMessages,
+      dispatches: [],
+      runs: [],
+      events: [],
+      lastAt: scenario === 'long' ? now + 5_000 : now - 900_000,
+    })
   }
 
   private notifyGlobal(): void {
@@ -1537,6 +1909,49 @@ export class MockYxinClient implements Api {
     }
   }
 
+  private cloneMessage(m: MessageV2): MessageV2 {
+    return {
+      ...m,
+      parts: m.parts.map((p) => ({ ...p })),
+      quote: m.quote ? { ...m.quote, parts: m.quote.parts.map((p) => ({ ...p })) } : null,
+      attachments: m.attachments.map((a) => ({ ...a })),
+      quotedAttachments: m.quotedAttachments.map((a) => ({ ...a })),
+      executionSummary: m.executionSummary ? { ...m.executionSummary } : null,
+      diffSummary: m.diffSummary
+        ? { ...m.diffSummary, files: m.diffSummary.files.map((f) => ({ ...f })) }
+        : null,
+      suggestion: m.suggestion ? { ...m.suggestion } : null,
+    }
+  }
+
+  private slicePage(entry: InternalChat, messages: MessageV2[]): {
+    messages: MessageV2[]
+    dispatches: InternalDispatch[]
+    runs: InternalRun[]
+    hasMoreBefore: boolean
+    hasMoreAfter: boolean
+    oldestLoadedMsgSeq: number | null
+    newestLoadedMsgSeq: number | null
+  } {
+    const oldest = messages[0]?.msgSeq ?? null
+    const newest = messages[messages.length - 1]?.msgSeq ?? null
+    const minSeq = entry.messages[0]?.msgSeq ?? null
+    const maxSeq = entry.messages[entry.messages.length - 1]?.msgSeq ?? null
+    const ids = new Set(messages.map((m) => m.id))
+    const dispatches = entry.dispatches.filter((d) => ids.has(d.replyId)).map((d) => ({ ...d }))
+    const dispatchIds = new Set(dispatches.map((d) => d.id))
+    const runs = entry.runs.filter((r) => dispatchIds.has(r.dispatchId)).map((r) => ({ ...r }))
+    return {
+      messages: messages.map((m) => this.cloneMessage(m)),
+      dispatches,
+      runs,
+      hasMoreBefore: oldest !== null && minSeq !== null && oldest > minSeq,
+      hasMoreAfter: newest !== null && maxSeq !== null && newest < maxSeq,
+      oldestLoadedMsgSeq: oldest,
+      newestLoadedMsgSeq: newest,
+    }
+  }
+
   public snapshot: Api['snapshot'] = async (input) => {
     const summaries = [...this.chats.values()]
       .map((entry) => this.buildChatSummary(entry))
@@ -1546,6 +1961,10 @@ export class MockYxinClient implements Api {
     if (input.chatId) {
       const entry = this.chats.get(input.chatId)
       if (!entry) return fail(ErrorCode.NOT_FOUND, '聊天不存在')
+      const limit = input.limit ?? HISTORY_PAGE_SIZE
+      if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_PAGE_MAX) {
+        return fail(ErrorCode.INVALID, '分页大小超出允许范围')
+      }
       const ws = entry.workspaceId ? (this.workspaces.get(entry.workspaceId) ?? null) : null
       const activeGroupFiles = entry.groupFiles.filter((gf) => gf.removedAt === null)
       const annSummary =
@@ -1557,31 +1976,19 @@ export class MockYxinClient implements Api {
             }
           : null
 
+      const sliced = this.slicePage(entry, entry.messages.slice(-limit))
       timeline = {
         announcement: annSummary,
         groupFileCount: activeGroupFiles.length,
         chat: { ...entry.chat },
         workspace: ws ? { ...ws } : null,
         members: entry.members.map((m) => ({ ...m })),
-        messages: entry.messages.map((m) => ({
-          ...m,
-          parts: m.parts.map((p) => ({ ...p })),
-          quote: m.quote ? { ...m.quote, parts: m.quote.parts.map((p) => ({ ...p })) } : null,
-          attachments: m.attachments.map((a) => ({ ...a })),
-          quotedAttachments: m.quotedAttachments.map((a) => ({ ...a })),
-          executionSummary: m.executionSummary ? { ...m.executionSummary } : null,
-          diffSummary: m.diffSummary
-            ? { ...m.diffSummary, files: m.diffSummary.files.map((f) => ({ ...f })) }
-            : null,
-          suggestion: m.suggestion ? { ...m.suggestion } : null,
-        })),
-        dispatches: entry.dispatches.map((d) => ({ ...d })),
-        runs: entry.runs.map((r) => ({ ...r })),
+        ...sliced,
         throughEventSeq: entry.chat.nextEventSeq - 1,
       }
     }
 
-    const healthList = this.endpoints.map((ep) => {
+    const healthList = this.cliEndpoints.map((ep) => {
       const found = this.health.get(ep.id)
       if (found) return { ...found, capabilities: [...found.capabilities] }
       return {
@@ -1597,10 +2004,21 @@ export class MockYxinClient implements Api {
     })
 
     return ok({
+      onboarding: {
+        ...this.onboardingState,
+        scan: {
+          status: this.onboardingState.scan.status,
+          items: healthList,
+        },
+      },
       groups: [...this.groupList].sort((a, b) => a.sortKey - b.sortKey || a.id.localeCompare(b.id)),
-      contacts: [...this.contactList].sort((a, b) => a.sortKey - b.sortKey || a.id.localeCompare(b.id)),
+      contacts: [...this.contactList]
+        .sort((a, b) => a.sortKey - b.sortKey || a.id.localeCompare(b.id))
+        .map((c) => this.projectContact(c)),
       archivedContacts: [...this.archivedContacts],
-      endpoints: [...this.endpoints],
+      endpoints: this.allActiveEndpoints.map((ep) =>
+        ep.provider === 'api' ? { ...ep, health: { ...ep.health } } : { ...ep },
+      ),
       health: healthList,
       chats: summaries,
       timeline,
@@ -2117,13 +2535,15 @@ export class MockYxinClient implements Api {
 
       const dispatch = entry.dispatches.find((d) => d.id === blockedRun.dispatchId)
       const contact = dispatch ? this.contactList.find((c) => c.id === dispatch.contactId) : undefined
-      const ep = contact ? this.endpoints.find((e) => e.id === contact.endpointId) : undefined
+      const ep = contact ? this.allActiveEndpoints.find((e) => e.id === contact.endpointId) : undefined
       const providerLabel =
         ep?.provider === 'codex'
           ? 'Codex 本机服务'
           : ep?.provider === 'claude-code'
             ? 'Claude Code 本机服务'
-            : 'Antigravity 本机服务'
+            : ep?.provider === 'api'
+              ? `${ep.label} API 服务`
+              : 'Antigravity 本机服务'
 
       const sim = this.blockSimulations.get(ws.id) ?? {
         mode: 'exited' as const,
@@ -2297,7 +2717,7 @@ export class MockYxinClient implements Api {
       if (input.op === 'create') {
         const displayName = input.value.displayName.trim()
         if (!displayName) return fail(ErrorCode.INVALID, '请输入昵称')
-        if (!this.endpoints.some((e) => e.id === input.value.endpointId)) {
+        if (!this.allActiveEndpoints.some((e) => e.id === input.value.endpointId)) {
           return fail(ErrorCode.NOT_FOUND, '底层服务不存在')
         }
         if (
@@ -2323,8 +2743,15 @@ export class MockYxinClient implements Api {
           rev: 1,
           conflict: null,
         })
+        if (this.onboardingState.required) {
+          this.onboardingState = {
+            ...this.onboardingState,
+            required: false,
+            completedAt: Date.now(),
+          }
+        }
         this.notifyGlobal()
-        return ok({ ...created })
+        return ok(this.projectContact(created))
       }
 
       if (input.op === 'update') {
@@ -2356,7 +2783,7 @@ export class MockYxinClient implements Api {
           }
         }
         this.notifyGlobal()
-        return ok({ ...updated })
+        return ok(this.projectContact(updated))
       }
 
       const idx = this.contactList.findIndex((c) => c.id === input.id)
@@ -2733,9 +3160,185 @@ export class MockYxinClient implements Api {
     },
   }
 
+  /* ==========================================================================
+   * Phase 3: Onboarding, API Endpoints, History Pagination, App & Window Controls
+   * ======================================================================== */
+  public onboarding: Api['onboarding'] = {
+    read: async () => {
+      const items = this.cliEndpoints
+        .map((ep) => this.health.get(ep.id))
+        .filter((h): h is EndpointHealth => Boolean(h))
+        .map((h) => ({ ...h, capabilities: [...h.capabilities] }))
+      return ok({
+        ...this.onboardingState,
+        scan: { status: this.onboardingState.scan.status, items },
+      })
+    },
+
+    detectCli: async () => {
+      const now = Date.now()
+      const items: EndpointHealth[] = this.cliEndpoints.map((ep) => {
+        const existing = this.health.get(ep.id)
+        if (existing) {
+          const refreshed: EndpointHealth = {
+            ...existing,
+            checkedAt: now,
+            capabilities: [...existing.capabilities],
+          }
+          this.health.set(ep.id, refreshed)
+          return refreshed
+        }
+        const fallback: EndpointHealth = {
+          endpointId: ep.id,
+          configRev: ep.configRev,
+          checkedAt: now,
+          version: null,
+          cli: 'missing',
+          auth: 'unknown',
+          protocol: 'unknown',
+          capabilities: [],
+          probeIssue: 'NOT_INSTALLED',
+        }
+        this.health.set(ep.id, fallback)
+        return fallback
+      })
+      const scan: Scan = { status: 'done', items }
+      this.onboardingState = { ...this.onboardingState, scan }
+      this.notifyGlobal()
+      return ok(scan)
+    },
+
+    complete: async ({ mode }) => {
+      const hasHistory =
+        this.contactList.length > 0 ||
+        this.archivedContacts.length > 0 ||
+        this.chats.size > 0
+      if (!this.onboardingState.required || this.onboardingState.completedAt !== null || hasHistory) {
+        this.onboardingState = {
+          ...this.onboardingState,
+          required: false,
+          completedAt: this.onboardingState.completedAt ?? Date.now(),
+        }
+        this.notifyGlobal()
+        return ok({ completed: true })
+      }
+
+      if (mode === 'enter_with_samples') {
+        const priority: readonly CliView['provider'][] = ['codex', 'antigravity', 'claude-code']
+        const readyEp = priority
+          .map((p) => this.cliEndpoints.find((ep) => ep.provider === p))
+          .find((ep) => {
+            if (!ep) return false
+            const h = this.health.get(ep.id)
+            return Boolean(h && h.cli === 'present' && h.auth === 'verified' && h.protocol === 'ok')
+          })
+        if (!readyEp) {
+          return fail(ErrorCode.ENDPOINT_UNAVAILABLE, '当前没有已就绪的本机工具，无法创建示例好友')
+        }
+        const devId = makeMockId()
+        const reviewId = makeMockId()
+        const devContact: ContactView = {
+          id: devId,
+          endpointId: readyEp.id,
+          groupId: null,
+          displayName: '开发',
+          avatarAssetId: MOCK_PRESET_AVATARS[0] ?? null,
+          sortKey: 1024,
+          archivedAt: null,
+          rev: 1,
+          instructions: '按需求给出清晰、简洁、可验证的实现方案与代码。',
+        }
+        const reviewContact: ContactView = {
+          id: reviewId,
+          endpointId: readyEp.id,
+          groupId: null,
+          displayName: '审查',
+          avatarAssetId: MOCK_PRESET_AVATARS[1] ?? null,
+          sortKey: 2048,
+          archivedAt: null,
+          rev: 1,
+          instructions: '专注检查边界条件、潜在风险与逻辑漏洞，回复简明扼要。',
+        }
+        this.contactList.push(devContact, reviewContact)
+        this.memories.set(devId, { memory: '', rev: 1, conflict: null })
+        this.memories.set(reviewId, { memory: '', rev: 1, conflict: null })
+        this.onboardingState = {
+          ...this.onboardingState,
+          required: false,
+          completedAt: Date.now(),
+        }
+        this.notifyGlobal()
+        return ok({ completed: true, createdContactIds: [devId, reviewId] })
+      }
+
+      this.onboardingState = {
+        ...this.onboardingState,
+        required: false,
+        completedAt: Date.now(),
+      }
+      this.notifyGlobal()
+      return ok({ completed: true })
+    },
+  }
+
+  private evaluateApiTest(
+    apiBase: string,
+    model: string,
+    access: 'https-key' | 'loopback-none',
+    rawKey?: string,
+  ): Result<TestResult> {
+    if (!validateApiUrl(apiBase, access)) {
+      return fail(ErrorCode.INVALID_URL, '接口地址需使用 HTTPS，或仅限本机地址（127.0.0.1 / localhost）')
+    }
+    const lowerUrl = apiBase.toLowerCase()
+    const lowerModel = model.toLowerCase()
+    const lowerKey = (rawKey ?? '').toLowerCase()
+    if (this.apiTestOverride) {
+      const customRes = this.apiTestOverride({
+        apiBase,
+        model,
+        hasBadKey: lowerKey.includes('invalid') || lowerKey.includes('bad'),
+      })
+      if (customRes) return customRes
+    }
+    const now = Date.now()
+    if (lowerUrl.includes('offline') || lowerUrl.includes('unreachable')) {
+      return fail(ErrorCode.NETWORK_ERROR, '暂时无法连接到该地址，请检查网络，或确认本地服务已启动', true)
+    }
+    if (lowerKey.includes('invalid') || lowerKey.includes('badkey')) {
+      return fail(ErrorCode.AUTH_REQUIRED, 'API Key 无效或已过期，请核对后重新粘贴')
+    }
+    if (lowerModel.includes('missing') || lowerModel.includes('notfound')) {
+      return fail(ErrorCode.MODEL_NOT_FOUND, `该服务未找到模型「${model}」或当前账号无调用权限，请检查模型名`)
+    }
+    if (lowerModel.includes('quota')) {
+      return fail(ErrorCode.QUOTA_EXHAUSTED, '服务商提示余额不足或请求受限，请前往对应平台查看账户状态')
+    }
+    if (lowerModel.includes('rate')) {
+      return fail(ErrorCode.RATE_LIMITED, '请求过于频繁，请稍后重试', true)
+    }
+    if (
+      lowerUrl.includes('siliconflow') ||
+      lowerUrl.includes('skip-probe') ||
+      lowerUrl.includes('no-probe') ||
+      lowerModel.includes('skip-probe')
+    ) {
+      return ok({
+        status: 'skipped_unsupported',
+        message: SKIP_METADATA_MESSAGE,
+        checkedAt: now,
+      })
+    }
+    return ok({
+      status: 'metadata_ok',
+      latencyMs: access === 'loopback-none' ? 28 : 186,
+      checkedAt: now,
+    })
+  }
+
   public endpoint: Api['endpoint'] = {
     check: async ({ endpointId, configRev }) => {
-      const ep = this.endpoints.find((e) => e.id === endpointId)
+      const ep = this.cliEndpoints.find((e) => e.id === endpointId)
       if (!ep) return fail(ErrorCode.NOT_FOUND, '服务不存在')
       if (ep.provider === 'claude-code') {
         const cur = this.health.get(endpointId)
@@ -2760,8 +3363,414 @@ export class MockYxinClient implements Api {
         capabilities: ['stream', 'cancel', 'read', 'write', 'image'],
       }
       this.health.set(endpointId, nextHealth)
+      ep.previouslyVerified = true
       this.notifyGlobal()
       return ok({ ...nextHealth })
+    },
+
+    listApi: async () =>
+      ok(
+        this.apiEndpoints
+          .filter((ep) => ep.archivedAt === null)
+          .map((ep) => ({ ...ep, health: { ...ep.health } })),
+      ),
+
+    apply: async (input) => {
+      const validateDraft = (draft: CreateApi | ApiDraft): Failure | null => {
+        const label = draft.label.trim()
+        const model = draft.model.trim()
+        if (!label || [...label].length > 64) {
+          return fail(ErrorCode.INVALID, '请填写 1–64 字的服务备注名')
+        }
+        if (!model || [...model].length > 128 || /\s/.test(model)) {
+          return fail(ErrorCode.INVALID, '请填写有效的模型名称（不能包含空格）')
+        }
+        if (!validateApiUrl(draft.apiBase, draft.access)) {
+          return fail(ErrorCode.INVALID_URL, '接口地址需使用 HTTPS，或仅限本机地址（127.0.0.1 / localhost）')
+        }
+        if (draft.secret.op === 'replace') {
+          const key = draft.secret.key
+          if (!/^[\x21-\x7e]{12,4096}$/.test(key)) {
+            return fail(ErrorCode.INVALID, 'API Key 格式无效（需 12 位以上可见字符，不能包含空白）')
+          }
+          if ([draft.apiBase, label, model].some((v) => v.includes(key))) {
+            return fail(ErrorCode.INVALID, '请勿在地址、名称或模型字段中填写密钥')
+          }
+        }
+        return null
+      }
+
+      if (input.op === 'create') {
+        const invalidErr = validateDraft(input.value)
+        if (invalidErr) return invalidErr
+        const id = makeMockId()
+        const val = input.value
+        const base = {
+          id,
+          provider: 'api' as const,
+          label: val.label.trim(),
+          apiBase: val.apiBase.trim(),
+          model: val.model.trim(),
+          apiPreset: val.apiPreset,
+          apiProtocol: val.apiProtocol,
+          rev: 1,
+          configRev: 1,
+          archivedAt: null,
+          health: {
+            endpointId: id,
+            configRev: 1,
+            checkedAt: null,
+            state: 'untested' as const,
+            issue: null,
+          },
+        }
+        const created: ApiView =
+          val.access === 'loopback-none'
+            ? {
+                ...base,
+                access: 'loopback-none',
+                billingKind: 'local_model',
+                secretPreview: null,
+                hasKey: false,
+              }
+            : {
+                ...base,
+                access: 'https-key',
+                billingKind: 'api_payg',
+                secretPreview: `…${val.secret.key.slice(-4)}`,
+                hasKey: true,
+              }
+        this.apiEndpoints.push(created)
+        // First API save atomically completes onboarding (P3-C1)
+        if (this.onboardingState.required) {
+          this.onboardingState = {
+            ...this.onboardingState,
+            required: false,
+            completedAt: Date.now(),
+          }
+        }
+        this.notifyGlobal()
+        return ok({ op: 'create', endpoint: { ...created, health: { ...created.health } } })
+      }
+
+      // op === 'update'
+      const idx = this.apiEndpoints.findIndex((e) => e.id === input.id && e.archivedAt === null)
+      const existing = idx >= 0 ? this.apiEndpoints[idx] : undefined
+      if (!existing) return fail(ErrorCode.NOT_FOUND, 'API 服务不存在或已移除')
+      if (existing.rev !== input.expectedRev) {
+        return fail(ErrorCode.REV_CONFLICT, 'API 服务配置刚刚变更，请刷新后重试', true, {
+          currentRev: existing.rev,
+        })
+      }
+      const val = input.value
+      const invalidErr = validateDraft(val)
+      if (invalidErr) return invalidErr
+
+      if (val.secret.op === 'keep') {
+        if (
+          existing.access !== val.access ||
+          existing.apiProtocol !== val.apiProtocol ||
+          existing.apiBase !== val.apiBase.trim()
+        ) {
+          return fail(ErrorCode.INVALID, '修改接口地址或协议后，请重新粘贴 API Key')
+        }
+      }
+
+      const configChanged =
+        existing.apiBase !== val.apiBase.trim() ||
+        existing.model !== val.model.trim() ||
+        existing.apiPreset !== val.apiPreset ||
+        existing.apiProtocol !== val.apiProtocol ||
+        existing.access !== val.access ||
+        val.secret.op === 'replace'
+
+      const nextRev = existing.rev + 1
+      const nextConfigRev = configChanged ? existing.configRev + 1 : existing.configRev
+      const nextHealth = configChanged
+        ? {
+            endpointId: existing.id,
+            configRev: nextConfigRev,
+            checkedAt: null,
+            state: 'untested' as const,
+            issue: null,
+          }
+        : { ...existing.health }
+
+      const common = {
+        id: existing.id,
+        provider: 'api' as const,
+        label: val.label.trim(),
+        apiBase: val.apiBase.trim(),
+        model: val.model.trim(),
+        apiPreset: val.apiPreset,
+        apiProtocol: val.apiProtocol,
+        rev: nextRev,
+        configRev: nextConfigRev,
+        archivedAt: null,
+        health: nextHealth,
+      }
+      const updated: ApiView =
+        val.access === 'loopback-none'
+          ? {
+              ...common,
+              access: 'loopback-none',
+              billingKind: 'local_model',
+              secretPreview: null,
+              hasKey: false,
+            }
+          : {
+              ...common,
+              access: 'https-key',
+              billingKind: 'api_payg',
+              secretPreview:
+                val.secret.op === 'replace'
+                  ? `…${val.secret.key.slice(-4)}`
+                  : existing.access === 'https-key'
+                    ? existing.secretPreview
+                    : null,
+              hasKey:
+                val.secret.op === 'replace'
+                  ? true
+                  : existing.access === 'https-key'
+                    ? existing.hasKey
+                    : false,
+            }
+      this.apiEndpoints[idx] = updated
+      this.notifyGlobal()
+      return ok({ op: 'update', endpoint: { ...updated, health: { ...updated.health } } })
+    },
+
+    testApi: async (input) => {
+      if ('endpointId' in input && input.endpointId) {
+        const ep = this.apiEndpoints.find((e) => e.id === input.endpointId && e.archivedAt === null)
+        if (!ep) return fail(ErrorCode.NOT_FOUND, 'API 服务不存在')
+        if (ep.configRev !== input.configRev) {
+          return fail(ErrorCode.REV_CONFLICT, '服务配置已变更，请刷新后再测', true, {
+            currentRev: ep.configRev,
+          })
+        }
+        const res = this.evaluateApiTest(ep.apiBase, ep.model, ep.access)
+        if (res.ok) {
+          ep.health = {
+            endpointId: ep.id,
+            configRev: ep.configRev,
+            checkedAt: res.data.checkedAt,
+            state: res.data.status === 'metadata_ok' ? 'metadata-ok' : 'unsupported',
+            issue: null,
+          }
+        } else {
+          ep.health = {
+            endpointId: ep.id,
+            configRev: ep.configRev,
+            checkedAt: Date.now(),
+            state: 'failed',
+            issue: res.error.code as ApiIssue,
+          }
+        }
+        this.notifyGlobal()
+        return res
+      }
+
+      if (!('draft' in input) || !input.draft) {
+        return fail(ErrorCode.INVALID, '缺少待测试配置')
+      }
+      const draft = input.draft
+
+      // Draft test (new or edit) — NEVER mutates saved config or health
+      if ('existingEndpointId' in input && input.existingEndpointId) {
+        const existing = this.apiEndpoints.find(
+          (e) => e.id === input.existingEndpointId && e.archivedAt === null,
+        )
+        if (!existing) return fail(ErrorCode.NOT_FOUND, '原 API 服务不存在')
+        if (existing.configRev !== input.configRev) {
+          return fail(ErrorCode.REV_CONFLICT, '原服务配置已变更，请重新打开编辑', true, {
+            currentRev: existing.configRev,
+          })
+        }
+        if (
+          draft.secret.op === 'keep' &&
+          (existing.access !== draft.access ||
+            existing.apiProtocol !== draft.apiProtocol ||
+            existing.apiBase !== draft.apiBase.trim())
+        ) {
+          return fail(ErrorCode.INVALID, '修改接口地址或协议后，请重新粘贴 API Key 再测试')
+        }
+      }
+
+      const rawKey = draft.secret.op === 'replace' ? draft.secret.key : undefined
+      return this.evaluateApiTest(draft.apiBase, draft.model, draft.access, rawKey)
+    },
+
+    inspectDelete: async ({ endpointId }) => {
+      const ep = this.apiEndpoints.find((e) => e.id === endpointId && e.archivedAt === null)
+      if (!ep) return fail(ErrorCode.NOT_FOUND, 'API 服务不存在或已移除')
+
+      const activeAffected = this.contactList
+        .filter((c) => c.endpointId === endpointId)
+        .sort((a, b) => a.sortKey - b.sortKey || a.id.localeCompare(b.id))
+
+      const hasAnyReference = activeAffected.length > 0
+      const disposition: Disposition = hasAnyReference ? 'archive' : 'delete'
+
+      const hasAlternativeReadyEndpoint = this.allActiveEndpoints.some((other) => {
+        if (other.id === endpointId) return false
+        if (other.provider === 'api') {
+          return other.archivedAt === null && (other.health.state === 'ready' || other.health.state === 'metadata-ok')
+        }
+        const h = this.health.get(other.id)
+        return Boolean(h && h.cli === 'present' && h.auth === 'verified' && h.protocol === 'ok')
+      })
+
+      const reviewId = makeMockId()
+      const expiresAt = Date.now() + 60_000
+      this.deleteReviews.set(reviewId, {
+        endpointId,
+        rev: ep.rev,
+        disposition,
+        expiresAt,
+      })
+
+      const review: DeleteReview = {
+        endpointId,
+        rev: ep.rev,
+        reviewId,
+        expiresAt,
+        disposition,
+        affectedCount: activeAffected.length,
+        affectedContacts: activeAffected.slice(0, 5).map((c) => ({
+          id: c.id,
+          displayName: c.displayName,
+          avatarAssetId: c.avatarAssetId,
+        })),
+        hasAlternativeReadyEndpoint,
+      }
+      return ok(review)
+    },
+
+    deleteApi: async ({ endpointId, expectedRev, reviewId, disposition }) => {
+      const idx = this.apiEndpoints.findIndex((e) => e.id === endpointId && e.archivedAt === null)
+      const ep = idx >= 0 ? this.apiEndpoints[idx] : undefined
+      if (!ep) return fail(ErrorCode.NOT_FOUND, 'API 服务不存在或已移除')
+      if (ep.rev !== expectedRev) {
+        return fail(ErrorCode.REV_CONFLICT, '服务状态已变化，请重新确认', true, { currentRev: ep.rev })
+      }
+      const ticket = this.deleteReviews.get(reviewId)
+      this.deleteReviews.delete(reviewId)
+      if (!ticket || ticket.endpointId !== endpointId || ticket.expiresAt < Date.now()) {
+        return fail(ErrorCode.APPROVAL_EXPIRED, '删除确认已过期，请重新点击删除')
+      }
+      if (ticket.rev !== ep.rev || ticket.disposition !== disposition) {
+        return fail(ErrorCode.REV_CONFLICT, '关联联系人刚刚发生变化，请重新确认', true)
+      }
+
+      if (disposition === 'archive') {
+        ep.archivedAt = Date.now()
+        ep.rev += 1
+        ep.configRev += 1
+        if (ep.access === 'https-key') {
+          ep.secretPreview = null
+          ep.hasKey = false
+        }
+        this.archivedApiIds.add(ep.id)
+      } else {
+        this.apiEndpoints.splice(idx, 1)
+      }
+
+      this.notifyGlobal()
+      return ok({ op: disposition, id: endpointId, cleanup: 'done' })
+    },
+  }
+
+  public messages: Api['messages'] = {
+    listBefore: async ({ chatId, beforeMsgSeq, limit = HISTORY_PAGE_SIZE }) => {
+      const entry = this.chats.get(chatId)
+      if (!entry) return fail(ErrorCode.NOT_FOUND, '会话不存在')
+      if (!Number.isInteger(beforeMsgSeq) || beforeMsgSeq < 1) {
+        return fail(ErrorCode.INVALID, '无效的消息游标')
+      }
+      if (!Number.isInteger(limit) || limit < 1 || limit > HISTORY_PAGE_MAX) {
+        return fail(ErrorCode.INVALID, '分页大小超出允许范围')
+      }
+      const earlier = entry.messages.filter((m) => m.msgSeq < beforeMsgSeq)
+      const pageMessages = earlier.slice(-limit)
+      const sliced = this.slicePage(entry, pageMessages)
+      const page: HistoryPage = {
+        chatId,
+        ...sliced,
+        // At earliest boundary with empty result, hasMoreBefore=false and hasMoreAfter=entry.messages.length > 0
+        hasMoreAfter: pageMessages.length > 0 ? sliced.hasMoreAfter : entry.messages.length > 0,
+        throughEventSeq: entry.chat.nextEventSeq - 1,
+        archivedContacts: [...this.archivedContacts],
+      }
+      return ok(page)
+    },
+
+    loadAround: async ({ chatId, targetMsgSeq, radius = HISTORY_RADIUS }) => {
+      const entry = this.chats.get(chatId)
+      if (!entry) return fail(ErrorCode.NOT_FOUND, '会话不存在')
+      if (!Number.isInteger(targetMsgSeq) || targetMsgSeq < 1) {
+        return fail(ErrorCode.INVALID, '无效的目标消息序号')
+      }
+      if (!Number.isInteger(radius) || radius < 1 || radius > HISTORY_RADIUS_MAX) {
+        return fail(ErrorCode.INVALID, '加载范围超出允许值')
+      }
+      const targetIdx = entry.messages.findIndex((m) => m.msgSeq === targetMsgSeq)
+      if (targetIdx === -1) {
+        return fail(ErrorCode.QUOTE_UNAVAILABLE, '原消息不存在或当前不可见')
+      }
+      const start = Math.max(0, targetIdx - radius)
+      const end = Math.min(entry.messages.length, targetIdx + radius + 1)
+      const sliced = this.slicePage(entry, entry.messages.slice(start, end))
+      const page: HistoryPage = {
+        chatId,
+        ...sliced,
+        throughEventSeq: entry.chat.nextEventSeq - 1,
+        archivedContacts: [...this.archivedContacts],
+      }
+      return ok(page)
+    },
+  }
+
+  public app: Api['app'] = {
+    info: async () => {
+      const info: AppInfo = {
+        platform: this.platform,
+        version: this.version,
+        packaged: false,
+        isMaximized: this.isMaximized,
+      }
+      return ok(info)
+    },
+    onMenuAction: async (listener) => {
+      this.menuActionListeners.add(listener)
+      return ok(() => {
+        this.menuActionListeners.delete(listener)
+      })
+    },
+  }
+
+  public window: Api['window'] = {
+    minimize: async () => {
+      this.windowActionLog.push('minimize')
+      return ok(undefined)
+    },
+    toggleMaximize: async () => {
+      this.windowActionLog.push('toggleMaximize')
+      this.isMaximized = !this.isMaximized
+      for (const listener of this.windowStateListeners) {
+        listener({ isMaximized: this.isMaximized })
+      }
+      return ok(undefined)
+    },
+    close: async () => {
+      this.windowActionLog.push('close')
+      return ok(undefined)
+    },
+    onStateChanged: async (listener) => {
+      this.windowStateListeners.add(listener)
+      return ok(() => {
+        this.windowStateListeners.delete(listener)
+      })
     },
   }
 
@@ -2880,8 +3889,11 @@ export class MockYxinClient implements Api {
         }
         const targetContact = this.contactList.find((c) => c.id === targetIds[0])
         const targetEp = targetContact
-          ? this.endpoints.find((e) => e.id === targetContact.endpointId)
+          ? this.allActiveEndpoints.find((e) => e.id === targetContact.endpointId)
           : undefined
+        if (targetEp?.provider === 'api') {
+          return fail(ErrorCode.UNAUTHORIZED, 'API 服务当前仅支持聊天与只读参考，不支持直接写项目文件')
+        }
         if (this.writeConfirmHandler && targetContact) {
           const allowed = await this.writeConfirmHandler({
             chatTitle: entry.chat.title,
@@ -2907,12 +3919,26 @@ export class MockYxinClient implements Api {
       const hasImage = resolvedAttachments.some((r) => r.att.kind === 'image')
       for (const targetId of targetIds) {
         const contact = this.contactList.find((c) => c.id === targetId)
-        const h = contact ? this.health.get(contact.endpointId) : undefined
+        if (!contact) return fail(ErrorCode.NOT_FOUND, '联系人不存在')
+        const ep = this.allActiveEndpoints.find((e) => e.id === contact.endpointId)
+        if (!ep) {
+          return fail(ErrorCode.ENDPOINT_UNAVAILABLE, '原 API 服务已移除，请先在联系人名片中重新选择底层服务')
+        }
+        if (ep.provider === 'api') {
+          if (ep.health.state === 'failed') {
+            return fail(ErrorCode.ENDPOINT_UNAVAILABLE, '当前 API 服务连接异常，请检查后重试', true)
+          }
+          if (hasImage) {
+            return fail(ErrorCode.ATTACHMENT_UNSUPPORTED, `${contact.displayName} 暂不支持接收图片附件`)
+          }
+          continue
+        }
+        const h = this.health.get(contact.endpointId)
         if (!h || h.cli !== 'present' || h.auth !== 'verified' || h.protocol !== 'ok') {
           return fail(ErrorCode.ENDPOINT_UNAVAILABLE, '当前角色所用的本机服务不可用或未登录', true)
         }
         if (hasImage && !h.capabilities.includes('image')) {
-          return fail(ErrorCode.ATTACHMENT_UNSUPPORTED, `${contact?.displayName ?? '目标成员'} 暂不支持接收图片附件`)
+          return fail(ErrorCode.ATTACHMENT_UNSUPPORTED, `${contact.displayName} 暂不支持接收图片附件`)
         }
       }
 
@@ -3270,6 +4296,17 @@ export class MockYxinClient implements Api {
         targetRun.state = 'succeeded'
         targetRun.outputVersionId = outputVersionId
         entry.lastAt = Date.now()
+        const usedApiEp = this.apiEndpoints.find(
+          (e) => e.id === contact.endpointId && e.archivedAt === null,
+        )
+        if (usedApiEp && usedApiEp.health.state !== 'ready') {
+          usedApiEp.health = {
+            ...usedApiEp.health,
+            checkedAt: entry.lastAt,
+            state: 'ready',
+            issue: null,
+          }
+        }
         if (ws && ws.lockState !== 'blocked') {
           setLock('idle')
         }

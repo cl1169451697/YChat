@@ -1,18 +1,24 @@
 import { useMemo, useState } from 'react'
 import {
   ErrorCode,
+  type ApiView,
   type ChatSummary,
   type ContactGroup,
   type ContactInput,
   type ContactView,
   type EndpointHealth,
   type EndpointView,
+  type EndpointViewV3,
   type Id,
+  type Platform,
 } from '@shared/contracts'
 import {
+  formatContactListEngineLabel,
+  formatEndpointSelectOption,
   formatErrorCode,
-  getProviderDisplayName,
-  isEndpointReady,
+  isApiEndpoint,
+  isCliEndpoint,
+  isEndpointUsable,
 } from '@renderer/lib/format'
 import type { MockWriteConfirmRequest } from '@renderer/lib/mock-yxin-client'
 import type { YxinClient } from '@renderer/lib/yxin-client'
@@ -41,24 +47,41 @@ export function CreateContactModal({
   defaultEndpointId,
   defaultGroupId,
   cloneHint,
+  onOpenAddApi,
   onClose,
   onSubmit,
 }: {
   client: YxinClient
   preferRemoteProtocol?: boolean
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health?: readonly EndpointHealth[]
   groups: readonly ContactGroup[]
   presetAvatars: readonly Id[]
   defaultEndpointId?: Id
   defaultGroupId?: Id | null
   cloneHint?: boolean
+  onOpenAddApi?: () => void
   onClose: () => void
   onSubmit: (value: ContactInput & { initialMemory?: string }) => Promise<string | null>
 }) {
   const healthById = useMemo(() => new Map(health.map((h) => [h.endpointId, h])), [health])
+  const cliEndpoints = useMemo(() => endpoints.filter(isCliEndpoint), [endpoints])
+  const cloudApiEndpoints = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'api_payg',
+      ),
+    [endpoints],
+  )
+  const localModelEndpoints = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'local_model',
+      ),
+    [endpoints],
+  )
   const [endpointId, setEndpointId] = useState<Id>(
-    defaultEndpointId ?? endpoints[0]?.id ?? '',
+    defaultEndpointId ?? cliEndpoints[0]?.id ?? endpoints[0]?.id ?? '',
   )
   const [displayName, setDisplayName] = useState('')
   const [groupId, setGroupId] = useState<Id | null>(defaultGroupId ?? null)
@@ -193,24 +216,51 @@ export function CreateContactModal({
 
             <div>
               <label htmlFor="new-contact-endpoint" className="block text-[12px] text-[#6E6E70] mb-1">
-                底层本机服务 *
+                底层服务 *
               </label>
               <select
                 id="new-contact-endpoint"
                 value={endpointId}
-                onChange={(e) => setEndpointId(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value === '__add_api__') {
+                    onClose()
+                    onOpenAddApi?.()
+                    return
+                  }
+                  setEndpointId(e.target.value)
+                }}
                 className="w-full h-[34px] px-2.5 rounded-[6px] border border-[#E5E5E5] bg-white text-[13px] focus:outline-none focus:border-[#07C160]"
               >
-                {endpoints.map((ep) => {
-                  const h = healthById.get(ep.id)
-                  const notInstalled = h?.probeIssue === 'NOT_INSTALLED' || h?.cli === 'missing'
-                  return (
-                    <option key={ep.id} value={ep.id}>
-                      {getProviderDisplayName(ep.provider)}
-                      {notInstalled ? '（未安装）' : '（默认）'}
-                    </option>
-                  )
-                })}
+                {cliEndpoints.length > 0 && (
+                  <optgroup label="本机工具（随本机账号）">
+                    {cliEndpoints.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(ep, healthById.get(ep.id))}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {cloudApiEndpoints.length > 0 && (
+                  <optgroup label="API 服务（按量计费）">
+                    {cloudApiEndpoints.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(ep)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {localModelEndpoints.length > 0 && (
+                  <optgroup label="本地模型">
+                    {localModelEndpoints.map((ep) => (
+                      <option key={ep.id} value={ep.id}>
+                        {formatEndpointSelectOption(ep)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {onOpenAddApi && (
+                  <option value="__add_api__">+ 配置新的 API 服务…</option>
+                )}
               </select>
             </div>
           </div>
@@ -303,7 +353,7 @@ export function CreateProjectGroupModal({
   client: YxinClient
   groups: readonly ContactGroup[]
   contacts: readonly ContactView[]
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   preferRemoteProtocol: boolean
   onClose: () => void
   onSubmit: (input: { title: string; memberIds: Id[]; pickId: Id }) => Promise<string | null>
@@ -465,7 +515,7 @@ export function CreateProjectGroupModal({
                           {c.displayName}
                         </span>
                         <span className="text-[11px] text-[#9E9E9E] shrink-0">
-                          {ep ? getProviderDisplayName(ep.provider) : ''}
+                          {ep ? formatContactListEngineLabel(ep) : ''}
                         </span>
                       </button>
                     )
@@ -932,18 +982,20 @@ export function WriteConfirmDialog({
  * 7. Empty Workspace & Phase 2 Placeholders
  * ========================================================================== */
 export function EmptyWorkspaceView({
+  platform = 'darwin',
   endpoints,
   health,
   onOpenServiceSettings,
   onOpenCreateGroup,
 }: {
-  endpoints: readonly EndpointView[]
+  platform?: Platform
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health: readonly EndpointHealth[]
   onOpenServiceSettings: () => void
   onOpenCreateGroup: () => void
 }) {
   const healthById = new Map(health.map((h) => [h.endpointId, h]))
-  const anyReady = endpoints.some((ep) => isEndpointReady(healthById.get(ep.id)))
+  const anyReady = endpoints.some((ep) => isEndpointUsable(ep, healthById.get(ep.id)))
 
   return (
     <main
@@ -953,7 +1005,10 @@ export function EmptyWorkspaceView({
     >
       <header
         className="window-drag shrink-0"
-        style={{ height: 'var(--wx-header-height)' }}
+        style={{
+          height: 'var(--wx-header-height)',
+          paddingRight: platform === 'win32' ? 120 : 0,
+        }}
       />
       <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
         <WeChatWatermark size={84} />
@@ -993,9 +1048,11 @@ export function EmptyWorkspaceView({
 }
 
 export function Phase2PlaceholderView({
+  platform = 'darwin',
   kind,
   listWidth,
 }: {
+  platform?: Platform
   kind: 'favorites' | 'discover'
   listWidth: number
 }) {
@@ -1035,7 +1092,10 @@ export function Phase2PlaceholderView({
       >
         <header
           className="window-drag shrink-0 border-b border-[#EFEFEF]"
-          style={{ height: 'var(--wx-header-height)' }}
+          style={{
+            height: 'var(--wx-header-height)',
+            paddingRight: platform === 'win32' ? 120 : 0,
+          }}
         />
         <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
           <WeChatWatermark size={76} />
