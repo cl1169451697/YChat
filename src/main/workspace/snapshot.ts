@@ -1,3 +1,4 @@
+import { gitRuntime } from '../platform/paths'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs'
@@ -31,8 +32,9 @@ export type Baseline = {
 function readRegular(root: WorkspaceIdentity, relative: string, limit: number) {
   return withParent(root, relative, (parent, name, dir) => {
     const path = join(parent, name)
+    const pin = dir === null ? lstatSync(parent,{ bigint:true }) : fstatSync(dir,{ bigint:true })
     const before = lstatSync(path, { bigint: true })
-    requireSafe(before.isFile() && before.nlink === 1n && before.dev === fstatSync(dir, { bigint: true }).dev &&
+    requireSafe(before.isFile() && before.nlink === 1n && before.dev === pin.dev &&
       realpathSync.native(path) === path)
     requireSafe(before.size <= BigInt(limit), ErrorCode.CONTEXT_LIMIT)
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -40,7 +42,7 @@ function readRegular(root: WorkspaceIdentity, relative: string, limit: number) {
       const stat = fstatSync(fd, { bigint: true })
       requireSafe(stat.isFile() && physicalKey(stat) === physicalKey(before) && stat.ctimeNs === before.ctimeNs &&
         realpathSync.native(path) === path &&
-        physicalKey(lstatSync(parent, { bigint: true })) === physicalKey(fstatSync(dir, { bigint: true })))
+        physicalKey(lstatSync(parent, { bigint: true })) === physicalKey(pin))
       const bytes = Buffer.alloc(Number(stat.size))
       let pos = 0
       while (pos < bytes.length) {
@@ -62,9 +64,10 @@ function gitState(cwd: string, files: FileRecord[]): GitState | null {
   const metadata = lstatSync(join(cwd, '.git'), { throwIfNoEntry: false })
   if (!metadata) return null
   requireSafe(metadata.isDirectory() || metadata.isFile())
-  const git = (...args: string[]) => execFileSync('/usr/bin/git',
-    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd, env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', HOME: '/var/empty',
+  const runtime = gitRuntime()
+  const git = (...args: string[]) => execFileSync(runtime.git,
+    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + runtime.hooks, ...args],
+    { cwd, env: { ...runtime.env, GIT_CONFIG_NOSYSTEM: '1',
       GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
       shell: false, timeout: 5000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'] })

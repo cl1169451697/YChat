@@ -1,3 +1,4 @@
+import { stopTree } from '../platform/windows'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { RUN_TRANSITIONS, type RunState } from '@shared/contracts'
@@ -123,7 +124,7 @@ export class ManagedRunSupervisor {
     this.interrupt = interrupt
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawn(file, args, { cwd, env: { ...env, YXIN_RUN_MARKER: marker(this.key) }, shell: false, detached: true, stdio: 'pipe' })
+      child = spawn(file, args, { cwd, env: { ...env, YXIN_RUN_MARKER: marker(this.key) }, shell: false, detached: process.platform !== 'win32', windowsHide: true, stdio: 'pipe' })
     } catch {
       this.audit.spawnFailed = true
       this.seal()
@@ -134,7 +135,7 @@ export class ManagedRunSupervisor {
     this.audit.pid = child.pid
     const pid = child.pid
     if (pid) this.background.scan(pid, false)
-    if (pid) this.sample = setInterval(() => this.background.scan(pid, false), 300).unref()
+    if (pid) this.sample = setInterval(() => this.background.scan(pid, false), process.platform === 'win32' ? 2500 : 300).unref()
     this.alarm = setTimeout(() => {
       this.audit.timedOut = true
       void this.cancelRun(this.key.runId, this.key.generation)
@@ -203,7 +204,7 @@ export class ManagedRunSupervisor {
 
   private stopped() {
     const pid = this.audit.pid
-    if (!this.gone && pid && !groupExists(pid)) this.gone = true
+    if (!this.gone && pid && (process.platform === 'win32' ? this.closed : !groupExists(pid))) this.gone = true
     return (this.gone || this.audit.spawnFailed) && this.closed && this.audit.drained
   }
 
@@ -214,7 +215,10 @@ export class ManagedRunSupervisor {
     if (this.gone) return
     try {
       this.requestStop()
-      process.kill(-pid, signal)
+      if (process.platform === 'win32') {
+        if (signal !== 'SIGKILL' || this.child?.pid !== pid || this.child.exitCode !== null ||
+            this.child.signalCode !== null || !stopTree(pid, this.background.birth(pid))) return
+      } else process.kill(-pid, signal)
       this.audit.signals.push(signal)
     } catch { /* absence must still be proved independently */ }
   }

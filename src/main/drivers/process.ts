@@ -1,3 +1,6 @@
+import { windowsExecutable } from '../platform/cli'
+import { privateAcl } from '../platform/windows'
+import { systemRoot, system32 } from '../platform/paths'
 import { accessSync, constants, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { ENGINE_COMMAND, type Engine } from '@shared/contracts'
@@ -9,6 +12,7 @@ export const fingerprint = (file: BigIntStats) => [file.dev, file.ino, file.ctim
 
 export function executable(path: string, engine?: Engine): Executable {
   try {
+    if (process.platform === 'win32') return windowsExecutable(path, engine)
     if (!isAbsolute(path) || /[\0\r\n]/.test(path)) throw new Error()
     if (engine && basename(path) !== ENGINE_COMMAND[engine]) throw new Error()
     const target = realpathSync.native(path)
@@ -41,12 +45,15 @@ export function checkedLaunch({ file, args, cwd, home, loginHome }: Launch) {
   for (const dir of [cwd, home]) {
     const stat = statSync(dir)
     if (!isAbsolute(dir) || !stat.isDirectory() || realpathSync.native(dir) !== dir ||
-        stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0)
+        (process.platform === 'win32' ? !privateAcl(dir) : stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0))
       throw new DriverError('ISOLATION_REQUIRED')
   }
   return {
     file: current.path, args: [...args], cwd,
-    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', HOME: loginHome ?? home,
+    env: { ...(process.platform === 'win32'
+        ? { PATH: system32(), SystemRoot: systemRoot(), USERPROFILE: home, APPDATA: join(home,'appdata'),
+          LOCALAPPDATA: join(home,'local'), TEMP: join(home,'tmp'), TMP: join(home,'tmp') }
+        : { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }), LANG: 'en_US.UTF-8', HOME: loginHome ?? home,
       CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(home, '.config'),
       XDG_CACHE_HOME: join(home, '.cache'), TMPDIR: join(home, 'tmp') },
   }

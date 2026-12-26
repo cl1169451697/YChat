@@ -1,3 +1,5 @@
+import { drivePath, nestedPaths, pathKey } from '../platform/paths'
+import { localVolume } from '../platform/windows'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { ErrorCode, isId, type Workspace } from '@shared/contracts'
@@ -20,16 +22,20 @@ export class WorkspaceIdentity {
   static resolve(path: string): WorkspaceIdentity {
     try {
       requireSafe(isAbsolute(path) && !/[\x00-\x1f]/.test(path))
+      const windows = process.platform === 'win32'
+      if (windows) path = drivePath(path)
       const canonical = realpathSync.native(path)
+      if (windows) requireSafe(pathKey(canonical) === pathKey(path) && localVolume(canonical))
       const aliases: string[] = []
       for (let item = path; item !== dirname(item); item = dirname(item)) {
         const stat = lstatSync(item, { bigint: true })
         if (stat.isSymbolicLink()) aliases.push(physicalKey(stat) + ':' + stat.ctimeNs)
       }
-      requireSafe(canonical !== parse(canonical).root && !/\.(app|bundle|framework|pkg)(\/|$)/i.test(canonical))
+      if (windows) requireSafe(!aliases.length)
+      requireSafe(canonical !== parse(canonical).root && !/\.(app|bundle|framework|pkg)(\/|$)/i.test(pathKey(canonical)))
       // APFS / HFS, or local ext/overlay/tmpfs fixtures. Unknown mounts fail closed.
       const types = process.platform === 'darwin' ? [26, 17] : [0xef53, 0x794c7630, 0x01021994]
-      requireSafe(types.includes(statfsSync(canonical).type))
+      requireSafe(windows || types.includes(statfsSync(canonical).type))
       const stat = statSync(canonical, { bigint: true })
       requireSafe(stat.isDirectory() && stat.ino > 0n && stat.dev !== 0n)
       const ancestors: string[] = []
@@ -48,13 +54,14 @@ export class WorkspaceIdentity {
 
   verify() {
     const next = WorkspaceIdentity.resolve(this.selectedPath)
-    requireSafe(this.physicalKey === next.physicalKey && this.canonicalPath === next.canonicalPath &&
+    requireSafe(this.physicalKey === next.physicalKey && pathKey(this.canonicalPath) === pathKey(next.canonicalPath) &&
       this.aliases === next.aliases &&
       this.ancestors.join('/') === next.ancestors.join('/'), ErrorCode.BASE_CHANGED)
   }
 
   overlaps(other: WorkspaceIdentity) {
-    return this.physicalKey === other.physicalKey || this.ancestors.includes(other.physicalKey) ||
+    return process.platform === 'win32' && nestedPaths(this.canonicalPath, other.canonicalPath) ||
+      this.physicalKey === other.physicalKey || this.ancestors.includes(other.physicalKey) ||
       other.ancestors.includes(this.physicalKey)
   }
 
@@ -109,8 +116,8 @@ export function authorized(grants: Grants, supplied: Workspace, purpose: Paramet
   requireSafe(grant && grant.workspace.id === supplied.id && grant.workspace.grantRef === supplied.grantRef &&
     grant.workspace.bindingRev === supplied.bindingRev, ErrorCode.UNAUTHORIZED)
   const { identity, workspace } = grant
-  requireSafe(workspace.physicalKey === identity.physicalKey && workspace.canonicalPath === identity.canonicalPath &&
-    supplied.physicalKey === identity.physicalKey && supplied.canonicalPath === identity.canonicalPath, ErrorCode.BASE_CHANGED)
+  requireSafe(workspace.physicalKey === identity.physicalKey && pathKey(workspace.canonicalPath) === pathKey(identity.canonicalPath) &&
+    supplied.physicalKey === identity.physicalKey && pathKey(supplied.canonicalPath) === pathKey(identity.canonicalPath), ErrorCode.BASE_CHANGED)
   identity.verify()
   return identity
 }
@@ -128,7 +135,7 @@ export function sensitive(name: string) {
   const key = name.normalize('NFKC').toLowerCase()
   return !key || key.startsWith('.') || key.endsWith('.') || key.trim() !== key ||
     /[\\/:*?"<>|%[\]{}\p{Cc}\p{Cf}]/u.test(key) ||
-    /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/.test(key) ||
+    /^(?:con|conin\$|conout\$|prn|aux|nul|com\d|lpt\d)(?:\.|$)/.test(key) ||
     /\.env|auth|cookie|token|secret|credential|service[-_ ]?account|(?:private|api|access)[-_ ]?key/.test(key) ||
     /(?:^|[._-])(?:passwords?|passwd|known_hosts|keychain|login data|web data|pem|p12|pfx)(?:[._-]|$)/.test(key) ||
     /(?:^|[._-])id_(?:rsa|dsa|ecdsa|ed25519)/.test(key) ||
@@ -147,27 +154,29 @@ export function relativeParts(path: string) {
 // Pin and revalidate each ordinary directory. Final operations additionally
 // verify file descriptors, and publishing is relative to a pinned cwd.
 export function withParent<T>(root: WorkspaceIdentity, path: string,
-                              action: (parent: string, name: string, fd: number) => T,
+                              action: (parent: string, name: string, fd: number | null) => T,
                               blocked?: ReadonlySet<string>): T {
   const parts = relativeParts(path)
   const name = parts.pop()!
   let parent = root.canonicalPath
   const fds: number[] = []
+  const pins = new Map<string,string>()
   try {
     root.verify()
     for (const part of ['', ...parts]) {
       if (part) parent = join(parent, part)
-      const fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-      fds.push(fd)
-      const stat = fstatSync(fd, { bigint: true })
+      const fd = process.platform === 'win32' ? null :
+        openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+      if (fd !== null) fds.push(fd)
+      const stat = fd === null ? lstatSync(parent,{ bigint:true }) : fstatSync(fd, { bigint: true })
+      pins.set(parent,physicalKey(stat))
       requireSafe(!blocked?.has(physicalKey(stat)), ErrorCode.LOCK_CONFLICT)
       requireSafe(stat.isDirectory() && stat.dev.toString() === root.physicalKey.split(':')[0] &&
         realpathSync.native(parent) === parent && (part || physicalKey(stat) === root.physicalKey))
     }
-    const fd = fds.at(-1)!
-    const result = action(parent, name, fd)
-    requireSafe(physicalKey(fstatSync(fd, { bigint: true })) === physicalKey(lstatSync(parent, { bigint: true })) &&
-      realpathSync.native(parent) === parent, ErrorCode.BASE_CHANGED)
+    const result = action(parent, name, fds.at(-1) ?? null)
+    for (const [path,key] of pins) requireSafe(key === physicalKey(lstatSync(path, { bigint: true })) &&
+      realpathSync.native(path) === path, ErrorCode.BASE_CHANGED)
     root.verify()
     return result
   } catch (error) {

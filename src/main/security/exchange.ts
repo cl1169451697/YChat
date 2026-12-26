@@ -1,6 +1,8 @@
+import { directorySync, owned } from '../platform/files'
+import { nodeExchange } from './node-exchange'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ErrorCode, isId } from '@shared/contracts'
@@ -12,11 +14,10 @@ const dirFlags = constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDON
 function directory(path: string, create = false) {
   if (create) {
     mkdirSync(path, { mode: 0o700 })
-    const fd = openSync(dirname(path), dirFlags)
-    try { fsyncSync(fd) } finally { closeSync(fd) }
+    directorySync(dirname(path))
   }
   const stat = lstatSync(path)
-  requireSafe(stat.isDirectory() && stat.uid === process.getuid!() && !(stat.mode & 0o077) &&
+  requireSafe(stat.isDirectory() && owned(path,stat,0o077) &&
     realpathSync.native(path) === path)
   return path
 }
@@ -36,8 +37,7 @@ export function saveVersion(root: string, text: string) {
   const id = randomUUID()
   const dir = privateDir(root, id, true)
   writeFileSync(join(dir, 'content'), text, { mode: 0o400, flag: 'wx', flush: true })
-  const fd = openSync(dir, dirFlags)
-  try { fsyncSync(fd) } finally { closeSync(fd) }
+  directorySync(dir)
   readVersion(root, id, sha256(text))
   return id
 }
@@ -47,8 +47,7 @@ export function readVersion(root: string, id: string, hash: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd, { bigint: true })
-    requireSafe(stat.isFile() && stat.nlink === 1n && stat.size <= 262144n && stat.uid === BigInt(process.getuid!()) &&
-      !(stat.mode & 0o377n) && realpathSync.native(path) === path)
+    requireSafe(stat.isFile() && stat.nlink === 1n && stat.size <= 262144n && owned(path,lstatSync(path),0o377) && realpathSync.native(path) === path)
     const bytes = readFileSync(fd)
     requireSafe(sha256(bytes) === hash && sha256(bytes.toString()) === hash &&
       fstatSync(fd, { bigint: true }).ctimeNs === stat.ctimeNs &&
@@ -148,6 +147,13 @@ export function exchange(root: WorkspaceIdentity, store: string, path: string, p
   requireSafe(!vault.overlaps(root) && vault.physicalKey.split(':')[0] === root.physicalKey.split(':')[0])
   const privatePath = operation ? privateDir(store, operation.id, true) : directory(store)
   return withParent(root, path, (parent, leaf, fd) => {
+    if (process.platform === 'win32') {
+      return nodeExchange(join(parent,leaf),privatePath,parentKey,expected,() => {
+        root.verify()
+        vault.verify()
+      },operation)
+    }
+    requireSafe(fd !== null)
     const archive = openSync(privatePath, dirFlags)
     try {
       const result = spawnSync('/usr/bin/python3', ['-I', '-B', '-S', '-c', helper], {

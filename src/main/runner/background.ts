@@ -1,3 +1,4 @@
+import { processes } from '../platform/windows'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { RunKey } from './index'
@@ -22,12 +23,47 @@ export class BackgroundTracker {
   // Read-only review never signals persisted identities. Even a recycled PID
   // with a different birth timestamp is a reason to withhold attestation.
   inspect(root: number): 'alive' | 'unknown' | 'exited' {
+    if (process.platform === 'win32') {
+      const known = this.descendants.has(root)
+      const clear = this.scan(root,true)
+      if (this.survivors.size) return 'alive'
+      return known && clear && !this.reused ? 'exited' : 'unknown'
+    }
     let groupAlive = false
     try { process.kill(-root, 0); groupAlive = true }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return 'unknown' }
     const clear = this.scan(root, true)
     if (groupAlive || this.survivors.size) return 'alive'
     return clear && !this.reused ? 'exited' : 'unknown'
+  }
+
+  birth(pid: number) { return this.reused ? undefined : this.descendants.get(pid) }
+
+  private windowsScan(root: number, final: boolean) {
+    try {
+      const rows = processes()
+      if (!rows.some(row => row.pid === process.pid)) return false
+      const leader = rows.find(row => row.pid === root)
+      if (leader && !final && leader.parent === process.pid && !this.descendants.has(root))
+        this.descendants.set(root, leader.birth)
+      if (!this.descendants.has(root)) return false
+      for (const row of rows) {
+        if (this.descendants.has(row.pid) && this.descendants.get(row.pid) !== row.birth) this.reused = true
+      }
+      if (this.reused) return false
+      // Windows retains the original parent PID after exit. Track even
+      // orphaned children, but never send signals from a recovered audit.
+      let size
+      do {
+        size = this.descendants.size
+        for (const row of rows) {
+          const birth = this.descendants.get(row.parent)
+          if (birth && BigInt(row.birth) >= BigInt(birth)) this.descendants.set(row.pid,row.birth)
+        }
+      } while (this.descendants.size !== size)
+      for (const row of rows) if (this.descendants.has(row.pid)) this.survivors.set(row.pid,row.birth)
+      return !this.jobs.size && !this.survivors.size
+    } catch { return false }
   }
 
   get pendingJobs() { return this.jobs.size }
@@ -41,6 +77,7 @@ export class BackgroundTracker {
   // before interrupt/EOF. A daemon can later lose both its ppid and its pgid.
   scan(root: number, final: boolean): boolean {
     this.survivors = new Map()
+    if (process.platform === 'win32') return this.windowsScan(root,final)
     const uid = process.getuid?.()
     if (uid === undefined) return false
     const canary = randomUUID()
@@ -86,6 +123,7 @@ export class BackgroundTracker {
     const before = this.survivors
     const signalled: number[] = []
     const clear = this.scan(root, true)
+    if (process.platform === 'win32') return { signalled, clear }
     for (const [pid, birth] of this.survivors) {
       if (pid <= 1 || pid === process.pid || pid === root || before.get(pid) !== birth) continue
       try {

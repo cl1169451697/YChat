@@ -1,3 +1,4 @@
+import { localVolume } from '../platform/windows'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statfsSync } from 'node:fs'
 import { extname } from 'node:path'
 import { dialog, shell, BrowserWindow } from 'electron'
@@ -10,7 +11,7 @@ import { check, type PickedImage } from '../storage'
 export function readImage(path: string): PickedImage {
   const ext = extname(path).toLowerCase()
   check(['.jpg', '.jpeg', '.png'].includes(ext) && realpathSync.native(path) === path)
-  check([26, 17].includes(statfsSync(path).type))
+  check(process.platform === 'win32' ? localVolume(path) : [26, 17].includes(statfsSync(path).type))
   const before = lstatSync(path, { bigint: true })
   check(before.isFile() && before.nlink === 1n && before.size > 0n && before.size <= 8n * 1024n * 1024n)
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)

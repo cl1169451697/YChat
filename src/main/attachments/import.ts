@@ -1,3 +1,5 @@
+import { directorySync } from '../platform/files'
+import { drivePath } from '../platform/paths'
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync, fsyncSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, resolve } from 'node:path'
 import { ErrorCode, type FileMeta } from '@shared/contracts'
@@ -21,7 +23,11 @@ function pathSafe(ok: unknown): asserts ok {
 }
 
 function parent(s: YxinStore, path: string, save = false) {
-  pathSafe(resolve(path) === path && !path.split('/').slice(1).some(protectedName))
+  if (process.platform === 'win32') {
+    pathSafe(drivePath(path) === path)
+    if (save) pathSafe(!/^[a-z]:[\\/](?:Windows|Program Files(?: \(x86\))?|ProgramData)(?:[\\/]|$)/i.test(path))
+  }
+  pathSafe(resolve(path) === path && !path.split(/[\\/]/).slice(1).some(protectedName))
   const dir = WorkspaceIdentity.resolve(dirname(path))
   pathSafe(!dir.aliases && dir.canonicalPath === dirname(path))
   const library = WorkspaceIdentity.resolve(s.root)
@@ -65,9 +71,9 @@ export function install(s: YxinStore, path: string, ext: string, bytes: Buffer) 
   try {
     const dir = parent(s, path, true)
     pathSafe(extname(path).toLowerCase() === '.' + ext)
-    const fd = openSync(dir.canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
+    const fd = process.platform === 'win32' ? null : openSync(dir.canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
     try {
-      pathSafe(physicalKey(fstatSync(fd, { bigint: true })) === dir.physicalKey)
+      pathSafe(physicalKey(fd === null ? lstatSync(dir.canonicalPath,{ bigint:true }) : fstatSync(fd, { bigint: true })) === dir.physicalKey)
       dir.verify()
       const out = openSync(path, constants.O_EXCL | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_RDWR, 0o600)
       try {
@@ -76,13 +82,14 @@ export function install(s: YxinStore, path: string, ext: string, bytes: Buffer) 
         pathSafe(file.isFile() && file.nlink === 1n && physicalKey(file) === physicalKey(lstatSync(path, { bigint: true })))
         writeFileSync(out, bytes)
         fsyncSync(out)
-        fsyncSync(fd)
+        if (fd === null) directorySync(dir.canonicalPath)
+        else fsyncSync(fd)
         dir.verify()
         const entry = lstatSync(path, { bigint: true })
         pathSafe(entry.nlink === 1n && entry.size === BigInt(bytes.length) && physicalKey(file) === physicalKey(entry))
         pathSafe(load(s, path, maxBytes).equals(bytes))
       } finally { closeSync(out) }
-    } finally { closeSync(fd) }
+    } finally { if (fd !== null) closeSync(fd) }
   } catch { fail(ErrorCode.UNSAFE_PATH, '无法安全另存，请选择新的文件名和位置。') }
 }
 
