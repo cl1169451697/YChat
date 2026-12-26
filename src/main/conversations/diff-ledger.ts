@@ -66,8 +66,10 @@ function summary(s: YxinStore, h: Header): DiffSummary {
       entries.every((file, i) => file.pos === i && file.afterHash === file.candidateHash) }
 }
 
-export function diffCards(s: YxinStore, chatId: string) {
-  return new Map(s.all<Header>(headers + ' WHERE r.chat_id=? AND t.local_user=?', chatId, s.localUser)
+export function diffCards(s: YxinStore, chatId: string, ids?: string[]) {
+  const filter = ids ? ' AND d.reply_id IN (SELECT value FROM json_each(?))' : ''
+  return new Map(s.all<Header>(headers + ' WHERE r.chat_id=? AND t.local_user=?' + filter,
+    chatId, s.localUser, ...ids ? [JSON.stringify(ids)] : [])
     .map(row => [row.replyId, summary(s, row)]))
 }
 

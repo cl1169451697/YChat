@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { ErrorCode, type Api, type ApiV2, type ArchivedContactMin, type Contact, type ContactChange,
+import { ErrorCode, type Api, type ApiV2, type ApiV3, type ApiView, type ContactViewV3, type EndpointViewV3,
+  type ArchivedContactMin, type Contact, type ContactChange,
   type ContactView, type Remove, type Result } from '@shared/contracts'
 import { changed } from '../conversations/events'
 import { invalidate } from '../conversations/run-state'
@@ -9,6 +10,8 @@ import type { AvatarStore } from '../storage/avatars'
 import { MirrorConflict, type DocumentStore } from '../storage/documents'
 import { authorized, check, parse, result, revision, validText } from '../storage/errors'
 import type { YxinStore } from '../storage/store'
+import { cliViews, type DataWindow } from '../onboarding'
+import { windowGuard } from '../onboarding/window'
 import { sortKey } from './groups'
 
 export function active(s: YxinStore, id: string) {
@@ -35,7 +38,43 @@ export class ContactService {
     })
   }
 
-  private save(op: ContactChange): ContactView {
+  // Opt in only for the V3 window. Legacy contact writes remain CLI-only.
+  applyV3(win: DataWindow, apis: () => ApiView[],
+    confirm: (from: EndpointViewV3 | null, to: EndpointViewV3) => Promise<boolean>): ApiV3['contacts']['apply'] {
+    const guard = windowGuard(this.s, win)
+    const { s } = this
+    const save = this.save.bind(this), archive = this.archive.bind(this)
+    function apply(input: ContactChange): Promise<Result<ContactViewV3>>
+    function apply(input: Remove): Promise<Result<ArchivedContactMin>>
+    function apply(input: ContactChange | Remove) {
+      return result<ContactViewV3 | ArchivedContactMin>(async () => {
+        check(validPayload([input]))
+        const op = parse(request.contact, input)
+        guard(true)
+        if (op.op === 'delete') return s.enqueue(() => { guard(); return archive(op) })
+        const directory = () => [...cliViews(s), ...apis()]
+        const options = directory()
+        const prior = op.op === 'update' ? active(s, op.id) : undefined
+        if (prior && op.op === 'update') revision(op.expectedRev, prior.rev)
+        const from = options.find(e => e.id === prior?.endpointId) ?? null
+        const to = options.find(e => e.id === op.value.endpointId)
+        const removed = !to && prior?.endpointId === op.value.endpointId
+        authorized(to || removed)
+        if (prior && to && prior.endpointId !== to.id) authorized(await confirm(from, to))
+        return s.enqueue(() => {
+          const contact = save(op, () => {
+            guard()
+            const latest = directory().find(e => e.id === op.value.endpointId)
+            check(removed ? !latest : latest && latest.rev === to?.rev, ErrorCode.REV_CONFLICT)
+          })
+          return { ...contact, endpointRemoved: removed }
+        })
+      })
+    }
+    return apply
+  }
+
+  private save(op: ContactChange, verify?: () => void): ContactView {
     const { s, docs } = this
     const id = op.op === 'create' ? randomUUID() : op.id
     const { endpointId, groupId, instructions, avatarAssetId } = op.value
@@ -44,7 +83,8 @@ export class ContactService {
     const profileText = JSON.stringify({ instructions: validText(instructions) })
     const validate = () => {
       if (op.op === 'update') revision(op.expectedRev, active(s, id).rev)
-      authorized(s.get("SELECT 1 FROM endpoints WHERE id=? AND provider IN ('codex','antigravity','claude-code')", endpointId))
+      if (verify) verify()
+      else authorized(s.get("SELECT 1 FROM endpoints WHERE id=? AND provider IN ('codex','antigravity','claude-code')", endpointId))
       if (groupId) check(s.get('SELECT 1 FROM contact_groups WHERE id=?', groupId), ErrorCode.NOT_FOUND)
       if (avatarAssetId) authorized(this.avatars.allowed(avatarAssetId))
     }

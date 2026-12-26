@@ -1,4 +1,4 @@
-import { ErrorCode, type CodeVersion, type Dispatch, type Mode } from '@shared/contracts'
+import { ErrorCode, type CodeVersion, type Dispatch, type Mode, type Session } from '@shared/contracts'
 import { binding, validateCode } from '../router/context'
 import { authorized, check, fail, sha256 } from '../storage/errors'
 import type { YxinStore } from '../storage/store'
@@ -11,31 +11,41 @@ export interface Ticket extends RunKey {
   fence: number | null
 }
 
-function ready(s: YxinStore, endpointId: string, mode: Mode) {
+export type ApiLease = (runId: string, session: Readonly<Session>) => boolean
+
+function ready(s: YxinStore, runId: string, session: Session, mode: Mode, api?: ApiLease) {
+  const { endpointId } = session
+  if (s.get("SELECT 1 FROM endpoints WHERE id=? AND provider='api'", endpointId)) {
+    check(mode === 'read' && session.nativeId === null && s.get(
+      'SELECT 1 FROM api_endpoint_settings WHERE endpoint_id=? AND archived_at IS NULL', endpointId),
+    ErrorCode.ENDPOINT_UNAVAILABLE)
+    authorized(api?.(runId, Object.freeze({ ...session })) === true)
+    return
+  }
   check(s.get(`SELECT 1 FROM endpoints e JOIN endpoint_health h ON e.id=h.endpoint_id AND h.config_rev=e.config_rev
     WHERE e.id=? AND e.cli_path IS NOT NULL AND h.cli='present' AND h.auth='verified' AND h.protocol='ok'
     AND EXISTS(SELECT 1 FROM json_each(h.capabilities) WHERE value=?)`, endpointId, mode),
   ErrorCode.ENDPOINT_UNAVAILABLE, '请先确认当前端点已就绪并具有本轮权限。')
 }
 
-export function guard(s: YxinStore, ticket: Ticket, state: 'starting' | 'running') {
+export function guard(s: YxinStore, ticket: Ticket, state: 'starting' | 'running', api?: ApiLease) {
   const r = currentRun(s, ticket.runId, ticket.generation)
   authorized(r.state === state && r.fence === ticket.fence && r.workspaceId === ticket.workspaceId)
   const link = binding(s, r.id, state === 'starting')
   authorized(link.d.mode === ticket.mode)
-  ready(s, link.session.endpointId, ticket.mode)
+  ready(s, r.id, link.session, ticket.mode, api)
   if (r.workspaceId) authorized(s.get(`SELECT 1 FROM leases WHERE run_id=? AND status='held'
     AND workspace_id=? AND fence=? AND mode=?`, r.id, r.workspaceId, r.fence, ticket.mode))
   return link
 }
 
-export function claim(s: YxinStore, inputId: string) {
+export function claim(s: YxinStore, inputId: string, api?: ApiLease) {
   const runs = s.all<RunKey>(`SELECT r.id run_id,r.generation FROM runs r JOIN dispatches d ON r.dispatch_id=d.id
     JOIN outbox o ON o.run_id=r.id WHERE d.input_id=? AND r.state='queued' AND o.stage='ready' ORDER BY d.rowid`, inputId)
   return runs.map(({ runId, generation }): Ticket => {
     const { d, session } = binding(s, runId)
     const { mode, workspaceId } = d
-    ready(s, session.endpointId, mode)
+    ready(s, runId, session, mode, api)
     let fence: number | null = null
     if (workspaceId) {
       fence = s.one<{ fence: number }>(`UPDATE workspaces SET next_fence=next_fence+1

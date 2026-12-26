@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ErrorCode, type Accepted, isLegacySend, type ApiV2, type Conversation, type SendV2, type PathRequest } from '@shared/contracts'
+import { ErrorCode, type Accepted, isLegacySend, type ApiV2, type ApiView, type Conversation, type SendV2, type PathRequest } from '@shared/contracts'
 import type { AttachmentService, Disclosure, Selection } from '../attachments'
 import { request, validPayload } from '../ipc/requests'
 import { MentionRouter, type Target } from '../router/mentions'
@@ -28,6 +28,15 @@ export type ConfirmPatch = (scope: PatchScope) => Promise<boolean>
 export type ConfirmWrite = (scope: WriteScope) => Promise<boolean>
 export type CheckDispatch = (chat: Conversation, targets: Target[], write: boolean) => void
 
+// Optional Stage 3 port. The native review consumes the gesture and returns
+// a live authorization checker, never a renderer-supplied decision.
+export interface ApiAdmission {
+  readyApi: (id: string, configRev: number) => ApiView
+  review: (scope: { chat: Conversation; clientMsgId: string; requestHash: string; bindingRev: number | null
+    targets: Target[]; services: ApiView[]; quoteId: string | null; announcementRev: number | null
+    files: Disclosure['files'] }) => Promise<() => boolean>
+}
+
 export function relativePath(path: string) {
   check(path.length <= 1024 && !path.split('/').some(protectedName),
     ErrorCode.UNSAFE_PATH, '请指定允许创建的相对路径。')
@@ -40,8 +49,8 @@ export class MessageService {
   constructor(private readonly s: YxinStore, private readonly docs: DocumentStore,
     private readonly confirm?: ConfirmWrite, private readonly visible: Visibility = () => true,
     private readonly checkDispatch?: CheckDispatch, private readonly assets?: AttachmentService,
-    private readonly confirmPatch?: ConfirmPatch) {
-    this.router = new MentionRouter(s)
+    private readonly confirmPatch?: ConfirmPatch, private readonly admission?: ApiAdmission) {
+    this.router = new MentionRouter(s, admission?.readyApi)
     if (!inFlight.has(s)) inFlight.set(s, new Map())
   }
 
@@ -124,16 +133,33 @@ export class MessageService {
       chatId: req.chatId, clientMsgId: req.clientMsgId, requestHash: hash, targets,
       files: files.map(({ asset, meta }) => ({ ...meta, sha256: asset.sha256 })),
     })
-    if (req.write || req.attachments?.length) {
+    const scopeForApi = ({ chat, targets, quote, files, bindingRev }: ReturnType<MessageService['plan']>) => {
+      if (!this.admission) return
+      const api = targets.filter(t => s.get("SELECT 1 FROM endpoints WHERE id=? AND provider='api'", t.endpointId))
+      if (!api.length) return
+      authorized(!req.write && files.every(file => file.asset.mime === 'text/plain'))
+      const services = api.map(t => this.admission!.readyApi(t.endpointId, t.configRev))
+      const announcementRev = s.get<{ version: number }>('SELECT version FROM announcement_state WHERE chat_id=?', chat.id)?.version ?? null
+      return { chat, targets, services, clientMsgId: req.clientMsgId, requestHash: hash, bindingRev, announcementRev,
+        quoteId: quote?.sourceMessageId ?? null, files: disclosure(targets, files).files }
+    }
+    let reviewed: ReturnType<typeof scopeForApi>, approvedApi: (() => boolean) | undefined
+    if (req.write || req.attachments?.length || this.admission) {
       const prior = this.existing(req, hash)
       if (prior) return prior
       const first = this.plan(req, s.now())
+      reviewed = scopeForApi(first)
+      if (reviewed) {
+        approvedApi = await this.admission!.review(structuredClone(reviewed))
+        authorized(approvedApi())
+      }
       grant = first.scope
       if (grant) authorized('files' in grant ? await this.confirmPatch?.(structuredClone(grant)) === true :
         await this.confirm?.(Object.freeze(grant)) === true)
       if (first.targets.length && first.files.length) {
         approved = disclosure(first.targets, first.files)
-        recheck = await this.assets!.confirm(approved)
+        // A combined API turn discloses files in the same native review.
+        if (!reviewed) recheck = await this.assets!.confirm(approved)
       }
     }
     return s.enqueue(() => {
@@ -159,7 +185,10 @@ export class MessageService {
       const accepted = s.tx(() => {
         const prior = this.existing(req, hash)
         if (prior) return prior
-        const { chat, bindingRev, targets, quote, scope, files } = this.plan(req, at)
+        const plan = this.plan(req, at)
+        const { chat, bindingRev, targets, quote, scope, files } = plan
+        authorized(JSON.stringify(reviewed) === JSON.stringify(scopeForApi(plan)))
+        if (reviewed) authorized(approvedApi?.())
         recheck?.()
         authorized(JSON.stringify(approved) === JSON.stringify(targets.length && files.length ? disclosure(targets, files) : undefined))
         authorized(JSON.stringify(grant) === JSON.stringify(scope))

@@ -4,12 +4,13 @@ import { ContextPackBuilder, formatContext, isPackV2, type TokenBudget } from '.
 import { DataError, authorized, check, parse, result, validText } from '../storage/errors'
 import type { YxinStore } from '../storage/store'
 import { runEvent, type Visibility } from './events'
-import { claim, freezeCode, guard, WriteIntents, type RunKey, type Ticket } from './leases'
+import { claim, freezeCode, guard, WriteIntents, type ApiLease, type RunKey, type Ticket } from './leases'
 import { cancelRun, currentRun, finish, progress, type Terminal } from './run-state'
 
 export interface Delivery {
   // A managed process reports its own delivery boundary and exit audit.
   supervised?: boolean
+  apiLease?: ApiLease
   runner: Runner
   /** Only the projected prompt and approved media may cross the process boundary. */
   sendV2?: (pack: PackV2, bytes: Buffer[], prompt: string) => Promise<void>
@@ -35,8 +36,10 @@ export class RunLedger {
       for (const row of rows) {
         const r = currentRun(s, row.runId, row.generation)
         if (row.stage === 'ready') {
-          // One-turn write and material disclosure grants cannot survive process death.
-          if (r.state === 'queued' && row.mode === 'read' && !s.get(`SELECT 1 FROM dispatches d
+          // One-turn API, write and material grants cannot survive process death.
+          const api = s.get(`SELECT 1 FROM sessions t JOIN runs r ON r.session_id=t.id
+            JOIN endpoints e ON t.endpoint_id=e.id WHERE r.id=? AND e.provider='api'`, r.id)
+          if (r.state === 'queued' && row.mode === 'read' && !api && !s.get(`SELECT 1 FROM dispatches d
             JOIN message_attachments a ON a.message_id=d.input_id WHERE d.id=?`, r.dispatchId)) continue
           if (r.state === 'queued' || r.state === 'starting') {
             finish(s, r, 'failed', ErrorCode.UNAUTHORIZED)
@@ -58,7 +61,7 @@ export class RunLedger {
        JOIN outbox o ON o.run_id=r.id JOIN dispatches d ON d.id=r.dispatch_id WHERE o.stage!='closed' ORDER BY d.rowid`)
   }
 
-  claim(inputId: string) { return this.s.write(() => claim(this.s, inputId)) }
+  claim(inputId: string, api?: ApiLease) { return this.s.write(() => claim(this.s, inputId, api)) }
 
   /** No renderer method can access packs, session IDs or dispatch controls. */
   async deliver(ticket: Ticket, delivery: Delivery) {
@@ -68,7 +71,7 @@ export class RunLedger {
     let session: Session
     try {
       pack = await s.enqueue(() => {
-        guard(s, ticket, 'starting')
+        guard(s, ticket, 'starting', delivery.apiLease)
         if (delivery.sendV2 && ticket.mode === 'write') authorized(s.get(
           'SELECT 1 FROM run_contexts WHERE run_id=? AND patch_scope IS NOT NULL AND baseline_hash IS NOT NULL', ticket.runId))
         const built = this.builder.build(ticket.runId, budget, evidence)
@@ -81,7 +84,7 @@ export class RunLedger {
       })
       authorized(await authorize({ ...ticket }, structuredClone(pack.code)))
       session = await s.write(() => {
-        const { d, session } = guard(s, ticket, 'starting')
+        const { d, session } = guard(s, ticket, 'starting', delivery.apiLease)
         if (pack.code) freezeCode(s, d, pack.code)
         if ('writeEvidence' in pack.policy) freezeCode(s, d, pack.policy.writeEvidence)
         s.run('INSERT INTO batch_evidence VALUES(?,?) ON CONFLICT(input_id) DO NOTHING', d.inputId, pack.code?.id ?? null)
@@ -103,7 +106,7 @@ export class RunLedger {
     try {
       await runner.open(session)
       authorized(await authorize({ ...ticket }, structuredClone(pack.code)))
-      guard(s, ticket, 'starting')
+      guard(s, ticket, 'starting', delivery.apiLease)
       if (isPackV2(pack)) {
         authorized(delivery.sendV2)
         const bytes = this.builder.bytes(pack)

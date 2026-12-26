@@ -24,7 +24,8 @@ interface Row extends Omit<Message, 'parts' | 'quote'> {
   quoted: string | null
 }
 
-export function messages(s: YxinStore, chatId: string, id?: string) {
+export function messages(s: YxinStore, chatId: string, id?: string | string[]) {
+  const filter = Array.isArray(id) ? 'AND m.id IN (SELECT value FROM json_each(?))' : id ? 'AND m.id=?' : ''
   const rows = s.all<Row>(`SELECT m.id,m.chat_id,m.msg_seq,m.client_msg_id,m.author_contact_id,m.author_name,
     m.created_at,m.rev,m.state,p.kind,p.text,p.language,p.contact_id,
     CASE WHEN q.message_id IS NOT NULL AND coalesce(p.pos,0)=0 THEN
@@ -32,7 +33,8 @@ export function messages(s: YxinStore, chatId: string, id?: string) {
       'authorContactId',q.author_contact_id,'authorName',q.author_name,'parts',json(q.parts),
       'capturedAt',q.captured_at,'codeVersionId',q.code_version_id) END quoted
     FROM messages m LEFT JOIN message_parts p ON m.id=p.message_id LEFT JOIN quote_snapshots q ON m.id=q.message_id
-    WHERE m.chat_id=? ${id ? 'AND m.id=?' : ''} ORDER BY m.msg_seq,p.pos`, chatId, ...id ? [id] : [])
+    WHERE m.chat_id=? ${filter} ORDER BY m.msg_seq,p.pos`, chatId,
+  ...id ? [Array.isArray(id) ? JSON.stringify(id) : id] : [])
   const list: Message[] = []
   for (const { kind, text, language, contactId, quoted, ...base } of rows) {
     if (list.at(-1)?.id !== base.id) {
