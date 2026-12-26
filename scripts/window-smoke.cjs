@@ -176,6 +176,10 @@ function caller(web) {
     const result = await web.executeJavaScript('window.yxin.' + method + '(' + (JSON.stringify(input) ?? '') + ')')
     if (expectedFailure) {
       assert.equal(result.ok, false, method)
+      if (typeof expectedFailure === 'string') {
+        assert.equal(result.error.code, expectedFailure, method)
+        return result
+      }
       assert.ok(['UNAUTHORIZED', 'NOT_FOUND', 'STOP_UNVERIFIED', 'APPROVAL_EXPIRED'].includes(result.error.code),
         method + ' ' + result.error.code)
       return
@@ -426,6 +430,22 @@ async function phaseThree(web) {
       secret: { op: 'replace', key: randomUUID() } }
     const first = await create(value)
     assert.ok(first.hasKey && (await cipher()) === value.secret.key && !JSON.stringify(first).includes(value.secret.key))
+    const original = value.secret.key
+    for (const fields of [{ label: original }, { label: 'note-' + original }, { model: original },
+      { model: 'model-' + original }, { apiBase: value.apiBase + '/' + original }]) {
+      const rejected = await invoke('endpoint.apply', { op: 'update', id: first.id, expectedRev: first.rev,
+        value: { ...value, ...fields, secret: { op: 'keep' } } }, true, 'INVALID')
+      const list = await invoke('endpoint.listApi')
+      const snapshot = await invoke('snapshot', {})
+      assert.ok(!JSON.stringify([rejected, list, snapshot]).includes(original))
+      assert.deepEqual(list.find(e => e.id === first.id), first)
+      assert.deepEqual(snapshot.endpoints.find(e => e.id === first.id), first)
+    }
+    const root = process.env.YXIN_DATA_DIR
+    for (const name of ['yxin.sqlite', 'yxin.sqlite-wal'])
+      assert.ok(!readFileSync(join(root, name)).includes(original))
+    assert.ok((await cipher()) === original)
+    console.log('Keychain keep rejected 5 metadata edits, SQLite/WAL and IPC clean')
     const key = randomUUID()
     const { endpoint } = await invoke('endpoint.apply', { op: 'update', id: first.id, expectedRev: first.rev,
       value: { ...value, secret: { op: 'replace', key } } }, true)

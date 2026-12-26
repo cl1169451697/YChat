@@ -96,7 +96,10 @@ try {
     assert.match(result.stdout, /Yxin production window passed (create|reopen) PNG presets 6 clipboard write passed, console errors 0/)
     assert.match(result.stdout, /Phase 2.*PNG 200.*404.*NOT_INSTALLED/)
     assert.match(result.stdout, /Keychain verified/)
-    if (phase === 'create') assert.match(result.stdout, /Loopback GET 1 POST 1 streamed/)
+    if (phase === 'create') {
+      assert.match(result.stdout, /Keychain keep rejected 5 metadata edits, SQLite\/WAL and IPC clean/)
+      assert.match(result.stdout, /Loopback GET 1 POST 1 streamed/)
+    }
     if (phase === 'reopen') {
       assert.match(result.stdout, /Stop review and workspace unlock passed/)
       assert.match(result.stdout, /trace, diff and rollback passed/)

@@ -42,6 +42,7 @@ if (mac) {
   assert.equal(exec('plutil','-extract','CFBundleIdentifier','raw',app+'/Contents/Info.plist'),'io.github.coderwhy.ychat')
   assert(readFileSync(resources+'/icon.icns').equals(readFileSync('build/icon.icns')))
   exec('codesign','--verify','--deep','--strict',app)
+  exec('codesign','--verify','--strict','dist/YChat-arm64.dmg')
   exec('hdiutil','verify','dist/YChat-arm64.dmg')
 } else {
   pe('dist/win-unpacked/YChat.exe',0x8664)

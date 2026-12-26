@@ -50,6 +50,47 @@ it('writes only ciphertext and a tail preview, commits onboarding and keeps the 
   expect(readdirSync(folder)).not.toEqual(files)
 })
 
+it('rejects retained keys in metadata without changing SQLite, WAL or public projections', async () => {
+  const f = setup(), secret = randomUUID()
+  const draft = { ...cloud(secret), apiPreset: 'custom' } as const
+  const first = ok(await f.endpoint.apply(create(draft))).endpoint
+  const changes = () => f.s.one('SELECT total_changes() AS n')
+  for (const fields of [{ label: secret }, { label: 'note-' + secret }, { model: secret },
+    { model: 'model-' + secret }, { apiBase: draft.apiBase + '/' + secret }]) {
+    const before = changes()
+    const op = update(first, { ...draft, ...fields, secret: keep })
+    const response = await f.endpoint.apply(op)
+    expect(response.ok).toBe(false)
+    expect(response).toMatchObject({ error: { code: 'INVALID' } })
+    expect(changes()).toEqual(before)
+    const result = apiResult(IPC.endpoint.apply, response, [op])
+    const list = await f.endpoint.listApi(), snapshot = await f.snapshot({})
+    expect(JSON.stringify([response, result, apiResult(IPC.endpoint.listApi, list, []),
+      apiResult(IPC.snapshot, snapshot, [])]).includes(secret)).toBe(false)
+    expect(ok(list)).toEqual([first])
+    expect(ok(snapshot).endpoints).toContainEqual(first)
+  }
+  for (const name of readdirSync(f.s.root).filter(name => name.startsWith('yxin.sqlite')))
+    expect(readFileSync(join(f.s.root, name)).includes(secret)).toBe(false)
+})
+
+it('fails closed on a retained-key read error and rechecks the revision after decryption', async () => {
+  const f = setup(), secret = randomUUID()
+  const first = ok(await f.endpoint.apply(create(cloud(secret)))).endpoint
+  const decrypt = f.encryption.decryptStringAsync
+  const reads = vi.spyOn(f.encryption, 'decryptStringAsync')
+  reads.mockRejectedValueOnce(Error(secret))
+  const failed = await f.endpoint.apply(update(first))
+  expect(failed).toMatchObject(unavailable)
+  expect(JSON.stringify(failed).includes(secret)).toBe(false)
+  reads.mockImplementationOnce(async bytes => {
+    ok(await f.window().endpoint.apply(update(first, cloud())))
+    return decrypt(bytes)
+  })
+  expect(await f.endpoint.apply(update(first))).toMatchObject({ error: { code: 'REV_CONFLICT' } })
+  expect(ok(await f.endpoint.listApi())[0]).toMatchObject({ rev: 2, configRev: 2 })
+})
+
 it('never contacts the keychain for loopback and refuses cloud fallback', async () => {
   const f = setup()
   f.encryption.isAsyncEncryptionAvailable = vi.fn(async () => false)
@@ -213,7 +254,9 @@ it('does not block the store during OS authorization and loses a concurrent edit
   let begin!: () => void, release!: () => void
   const entered = new Promise<void>(resolve => { begin = resolve })
   const resume = new Promise<void>(resolve => { release = resolve })
-  f.encryption.decryptStringAsync = async bytes => { begin(); await resume; return decrypt(bytes) }
+  vi.spyOn(f.encryption, 'decryptStringAsync').mockImplementationOnce(async bytes => {
+    begin(); await resume; return decrypt(bytes)
+  })
   const inFlight = f.endpoint.apply(update(e, cloud()))
   await entered
   try {

@@ -24,7 +24,13 @@ module.exports = {
     hardenedRuntime: release, notarize: release,
     ...(release && { entitlements: 'build/entitlements.mac.plist', entitlementsInherit: 'build/entitlements.mac.plist' }),
   },
-  dmg: { artifactName: 'YChat-${arch}.${ext}' },
+  // Builder creates update metadata before the completion hook. Never emit a
+  // blockmap for the unsigned intermediate image in local builds.
+  dmg: { artifactName: 'YChat-${arch}.${ext}', sign: release, writeUpdateInfo: release },
+  artifactBuildCompleted({ file }) {
+    if (!release && file.endsWith('.dmg'))
+      require('node:child_process').execFileSync('codesign', ['--force', '--sign', '-', file])
+  },
   win: {
     icon: 'build/icon.ico', signExecutable: false,
     target: ['nsis', 'portable'].map(target => ({ target, arch: ['x64'] })),

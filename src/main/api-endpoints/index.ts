@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { metadataContainsKey } from '@shared/contracts/phase3-input'
 import { ErrorCode, SKIP_METADATA_MESSAGE, type ApiTest, type ApiChange, type ApiConfig, type ApiHealth, type ApiIssue,
   type DeleteReview, type Phase3Additions, type Result, type TestResult } from '@shared/contracts'
 import type { CredentialVault } from '../credentials'
@@ -75,6 +76,12 @@ export function createApiEndpoints(s: YxinStore, cli: EndpointStore, vault: Cred
     const old = recheck()
     const draft = op.value
     const value = validateDraft(draft, old, ports.validateBase)
+    if (draft.secret.op === 'keep') {
+      // Compare the raw fields before normalization, outside the store queue.
+      // The transaction below rechecks the document and revision after OS access.
+      check(old?.access === 'https-key')
+      check(!metadataContainsKey(draft, await vault.read(old)))
+    }
     const ref = draft.secret.op === 'replace' || !old || old.access !== value.access ? randomUUID() : old.credentialRef
     const binding = { ...value, id, credentialRef: ref }
     const staged = draft.secret.op === 'replace' ? await vault.stage(binding, draft.secret.key, recheck) : null

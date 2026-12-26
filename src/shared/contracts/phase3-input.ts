@@ -33,11 +33,15 @@ const cloud = <T extends z.ZodType>(secret: T) => {
   ])
 }
 
+export function metadataContainsKey({ apiBase, label, model }: ApiDraft, key: string) {
+  return [apiBase, label, model].some(value => value.includes(key))
+}
+
 // Syntax only. The main process must recheck DNS, destination, credentials,
 // revisions and ownership before performing any operation.
 function validDraft(input: ApiDraft): boolean {
-  const { apiBase, apiPreset, apiProtocol, label, model, secret } = input
-  if (secret.op === 'replace' && [apiBase, label, model].some(value => value.includes(secret.key))) return false
+  const { apiBase, apiPreset, apiProtocol, model, secret } = input
+  if (secret.op === 'replace' && metadataContainsKey(input, secret.key)) return false
   if (apiProtocol === 'gemini' && !/^[\w-][\w.-]*$/.test(model)) return false
   const local = input.access === 'loopback-none'
   if (!local && apiPreset !== 'custom' && apiBase !== API_PRESETS[apiPreset].apiBase) return false
