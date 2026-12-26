@@ -1,9 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
-import type { ChatSummaryV2 as ChatSummary, EndpointHealth, EndpointView, Id } from '@shared/contracts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  ApiView,
+  ChatSummaryV2 as ChatSummary,
+  EndpointHealth,
+  EndpointView,
+  EndpointViewV3,
+  Id,
+  Platform,
+} from '@shared/contracts'
 import {
+  getApiHealthPresentation,
+  getBillingMeta,
   getEndpointHealthPresentation,
   getProviderDisplayName,
-  isEndpointReady,
+  isApiEndpoint,
+  isCliEndpoint,
+  shouldShowServiceWarningDot,
 } from '@renderer/lib/format'
 import { UserAvatar } from './Avatar'
 import {
@@ -15,29 +27,42 @@ import {
   DeviceStatusIcon,
   MenuIcon,
 } from './Icons'
+import { AboutYChatModal } from './Phase3Modals'
 
 export type NavTab = 'chats' | 'contacts' | 'favorites' | 'discover'
 
 type NavRailProps = {
+  platform?: Platform
+  appVersion?: string
   activeTab: NavTab
   onSelectTab: (tab: NavTab) => void
   totalUnread: number
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health: readonly EndpointHealth[]
   chats: readonly ChatSummary[]
   checkingEndpointIds: ReadonlySet<Id>
   onCheckEndpoint: (endpoint: EndpointView) => Promise<void>
+  onCheckAllCli?: () => Promise<void>
+  onOpenAddApi?: () => void
+  onEditApi?: (endpoint: ApiView) => void
+  onTestApi?: (endpoint: ApiView) => Promise<void>
+  onDeleteApi?: (endpoint: ApiView) => Promise<void>
+  onOpenAbout?: () => void
   onJumpToChat: (chatId: Id, options?: { openVerifyStop?: boolean }) => void
   servicePopoverOpen: boolean
   onToggleServicePopover: (open: boolean) => void
 }
 
-const RESERVED_ENGINES = [
-  { name: 'Gemini CLI', note: '暂未开放' },
-  { name: '标准 API', note: '暂未开放' },
-] as const
+function getTonePalette(tone: 'ok' | 'unknown' | 'warn' | 'error' | 'muted') {
+  if (tone === 'ok') return { dot: '#07C160', bg: '#EDF9F2', text: '#06994C' }
+  if (tone === 'warn') return { dot: '#E69B00', bg: '#FFF7E6', text: '#B26A00' }
+  if (tone === 'error') return { dot: '#FA5151', bg: '#FFF1F0', text: '#D93025' }
+  return { dot: '#A5A4A8', bg: '#F2F2F3', text: '#7A7A7D' }
+}
 
 export function NavRail({
+  platform = 'darwin',
+  appVersion = '0.2.0',
   activeTab,
   onSelectTab,
   totalUnread,
@@ -46,28 +71,47 @@ export function NavRail({
   chats,
   checkingEndpointIds,
   onCheckEndpoint,
+  onCheckAllCli,
+  onOpenAddApi,
+  onEditApi,
+  onTestApi,
+  onDeleteApi,
+  onOpenAbout,
   onJumpToChat,
   servicePopoverOpen,
   onToggleServicePopover,
 }: NavRailProps) {
   const [runtimePopoverOpen, setRuntimePopoverOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const [aboutOpen, setAboutOpen] = useState(false)
+  const [localAboutOpen, setLocalAboutOpen] = useState(false)
   const [installTipProvider, setInstallTipProvider] = useState<string | null>(null)
+  const [expandedCliIds, setExpandedCliIds] = useState<ReadonlySet<Id>>(() => new Set())
   const popoverRef = useRef<HTMLDivElement>(null)
 
-  const healthById = new Map(health.map((h) => [h.endpointId, h]))
-  const anyReadyEndpoint = endpoints.some((ep) => isEndpointReady(healthById.get(ep.id)))
-  const hasUnreadyEndpoint =
-    !anyReadyEndpoint ||
-    endpoints.some((ep) => {
-      const h = healthById.get(ep.id)
-      // Optional NOT_INSTALLED Claude Code does not trigger warning badge when other services are ready
-      if (ep.provider === 'claude-code' && (h?.probeIssue === 'NOT_INSTALLED' || h?.cli === 'missing')) {
-        return false
-      }
-      return !isEndpointReady(h)
-    })
+  const healthById = useMemo(
+    () => new Map(health.map((h) => [h.endpointId, h])),
+    [health],
+  )
+  const cliEndpoints = useMemo(() => endpoints.filter(isCliEndpoint), [endpoints])
+  const cloudApiEndpoints = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'api_payg',
+      ),
+    [endpoints],
+  )
+  const localModelEndpoints = useMemo(
+    () =>
+      endpoints.filter(
+        (ep): ep is ApiView => isApiEndpoint(ep) && ep.billingKind === 'local_model',
+      ),
+    [endpoints],
+  )
+
+  const hasWarningDot = useMemo(
+    () => shouldShowServiceWarningDot(endpoints, health),
+    [endpoints, health],
+  )
   const blockedChats = chats.filter((c) => c.hasStopUnverified)
   const activeRunChats = chats.filter((c) => c.activeRunCount > 0 && !c.hasStopUnverified)
 
@@ -85,7 +129,7 @@ export function NavRail({
         onToggleServicePopover(false)
         setRuntimePopoverOpen(false)
         setMoreMenuOpen(false)
-        setAboutOpen(false)
+        setLocalAboutOpen(false)
       }
     }
     document.addEventListener('mousedown', onPointerDown)
@@ -98,10 +142,115 @@ export function NavRail({
 
   const unreadLabel = totalUnread > 99 ? '99+' : String(totalUnread)
 
+  const toggleCliExpand = (id: Id) => {
+    setExpandedCliIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const handleCheckAllLocalCli = () => {
+    if (onCheckAllCli) {
+      void onCheckAllCli()
+      return
+    }
+    for (const ep of cliEndpoints) {
+      void onCheckEndpoint(ep)
+    }
+  }
+
+  const renderApiCard = (ep: ApiView) => {
+    const pres = getApiHealthPresentation(ep)
+    const palette = getTonePalette(pres.tone)
+    const billing = getBillingMeta(ep.billingKind)
+    const busy = checkingEndpointIds.has(ep.id)
+
+    return (
+      <div
+        key={ep.id}
+        className="rounded-[8px] border border-[#EFEFEF] bg-[#FAFAFB] px-3 py-2"
+      >
+        {/* Row 1: label + billing pill + status pill */}
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[13px] font-medium text-[#191919] truncate">
+              {ep.label}
+            </span>
+            <span
+              className="shrink-0 px-1.5 py-[1px] rounded-[4px] text-[10.5px] font-medium"
+              style={{ backgroundColor: billing.bg, color: billing.text }}
+            >
+              {billing.shortBadge}
+            </span>
+          </div>
+          <span
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+            style={{ backgroundColor: palette.bg, color: palette.text }}
+          >
+            <span
+              className="w-[6px] h-[6px] rounded-full"
+              style={{ backgroundColor: palette.dot }}
+            />
+            {busy ? '测试中…' : pres.badge}
+          </span>
+        </div>
+
+        {/* Row 2: model + masked tail (or 免密钥) + lightweight actions */}
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+          <span className="font-mono text-[#7A7A7D] truncate">
+            {ep.model} · {ep.access === 'loopback-none' ? '免密钥' : (ep.secretPreview ?? '未设密钥')}
+          </span>
+          <div className="shrink-0 flex items-center gap-2 text-[#6E6E70]">
+            {onTestApi && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onTestApi(ep)}
+                className="hover:text-[#07C160] cursor-pointer disabled:opacity-50"
+              >
+                测试
+              </button>
+            )}
+            {onEditApi && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  onToggleServicePopover(false)
+                  onEditApi(ep)
+                }}
+                className="hover:text-[#191919] cursor-pointer disabled:opacity-50"
+              >
+                编辑
+              </button>
+            )}
+            {onDeleteApi && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onDeleteApi(ep)}
+                className="hover:text-[#D93025] cursor-pointer disabled:opacity-50"
+              >
+                删除
+              </button>
+            )}
+          </div>
+        </div>
+
+        {pres.issueText && (
+          <p className="mt-1 text-[11px] text-[#D93025] leading-[1.45]">{pres.issueText}</p>
+        )}
+      </div>
+    )
+  }
+
   return (
     <aside
       ref={popoverRef}
       aria-label="主导航栏"
+      data-platform={platform}
       className="relative flex flex-col items-center shrink-0 select-none border-r"
       style={{
         width: 'var(--wx-rail-width)',
@@ -109,14 +258,17 @@ export function NavRail({
         borderColor: 'var(--wx-rail-border)',
       }}
     >
-      {/* Top 44px macOS traffic light safe drag area */}
-      <div className="window-drag w-full shrink-0" style={{ height: 48 }} />
+      {/* macOS: 48px traffic-light safe drag strip; Windows/Linux: compact 14px top spacer matching WeChat 4.0 Win */}
+      <div
+        className="window-drag w-full shrink-0"
+        style={{ height: platform === 'darwin' ? 48 : 14 }}
+      />
 
-      {/* User avatar -> 本机 AI 服务与设置 */}
+      {/* User avatar -> 服务与模型 */}
       <button
         type="button"
-        title="本机 AI 服务与设置"
-        aria-label="本机 AI 服务与设置"
+        title="服务与模型"
+        aria-label="服务与模型"
         aria-expanded={servicePopoverOpen}
         onClick={() => {
           setRuntimePopoverOpen(false)
@@ -126,9 +278,9 @@ export function NavRail({
         className="relative mt-1 mb-5 rounded-[6px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#07C160]"
       >
         <UserAvatar size={36} radius={6} />
-        {hasUnreadyEndpoint && (
+        {hasWarningDot && (
           <span
-            aria-label="存在未就绪本机服务"
+            aria-label="存在未就绪服务"
             className="absolute -right-[2px] -bottom-[2px] block rounded-full border-[1.5px] border-[#E7E6E4]"
             style={{ width: 9, height: 9, backgroundColor: '#E69B00' }}
           />
@@ -254,138 +406,201 @@ export function NavRail({
         </button>
       </div>
 
-      {/* Popover 1: 本机 AI 服务与设置 */}
+      {/* Popover 1: Phase 3 Compact 3-Group 「服务与模型」 (320px) */}
       {servicePopoverOpen && (
         <div
           role="dialog"
-          aria-label="本机 AI 服务与设置"
-          className="wx-popover wx-scroll absolute left-[64px] top-[52px] z-50 rounded-[10px] p-4 max-h-[calc(100vh-68px)]"
+          aria-label="服务与模型"
+          className="wx-popover wx-scroll absolute left-[64px] top-[52px] z-50 rounded-[10px] p-4 max-h-[calc(100vh-76px)]"
           style={{ width: 'var(--wx-service-width)' }}
         >
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <div>
-              <h2 className="text-[14px] font-semibold text-[#111111] leading-5">本机 AI 服务</h2>
+              <h2 className="text-[14px] font-semibold text-[#111111] leading-5">服务与模型</h2>
               <p className="text-[11.5px] text-[#888888] mt-0.5">检测不会发送聊天消息</p>
             </div>
             <button
               type="button"
-              onClick={() => {
-                for (const ep of endpoints) {
-                  void onCheckEndpoint(ep)
-                }
-              }}
+              onClick={handleCheckAllLocalCli}
               disabled={checkingEndpointIds.size > 0}
               className="shrink-0 text-[12px] text-[#07C160] hover:text-[#06AD56] font-medium cursor-pointer disabled:opacity-50"
             >
-              全部检测
+              检测全部本机工具
             </button>
           </div>
 
-          <div className="space-y-2.5">
-            {endpoints.map((ep) => {
-              const h = healthById.get(ep.id)
-              const pres = getEndpointHealthPresentation(ep, h)
-              const checking = checkingEndpointIds.has(ep.id)
-              const dotColor =
-                pres.tone === 'ok'
-                  ? '#07C160'
-                  : pres.tone === 'warn'
-                    ? '#E69B00'
-                    : pres.tone === 'error'
-                      ? '#FA5151'
-                      : '#A5A4A8'
-              const badgeBg =
-                pres.tone === 'ok'
-                  ? '#EDF9F2'
-                  : pres.tone === 'warn'
-                    ? '#FFF7E6'
-                    : pres.tone === 'error'
-                      ? '#FFF1F0'
-                      : '#F2F2F3'
-              const badgeText =
-                pres.tone === 'ok'
-                  ? '#06994C'
-                  : pres.tone === 'warn'
-                    ? '#B26A00'
-                    : pres.tone === 'error'
-                      ? '#D93025'
-                      : '#7A7A7D'
+          {/* Group 1: 本机工具（随本机账号） */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11.5px] font-medium text-[#7A7A7D]">
+                本机工具（随本机账号）
+              </span>
+              <span
+                className="px-1.5 py-[1px] rounded-[4px] text-[10.5px]"
+                style={{
+                  backgroundColor: 'var(--wx-billing-cli-bg)',
+                  color: 'var(--wx-billing-cli-text)',
+                }}
+              >
+                本机
+              </span>
+            </div>
 
-              return (
-                <div
-                  key={ep.id}
-                  className="rounded-[8px] border border-[#EFEFEF] bg-[#FAFAFB] p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium text-[#191919]">
-                      {getProviderDisplayName(ep.provider)}
-                    </span>
-                    <span
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                      style={{ backgroundColor: badgeBg, color: badgeText }}
-                    >
-                      <span
-                        className="w-[6px] h-[6px] rounded-full"
-                        style={{ backgroundColor: dotColor }}
-                      />
-                      {pres.badge}
-                    </span>
-                  </div>
-                  <p className="text-[12px] text-[#6E6E70] leading-[1.5] mt-1.5">
-                    {pres.description}
-                  </p>
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={checking}
-                      onClick={() => void onCheckEndpoint(ep)}
-                      className="px-2.5 py-1 rounded-[6px] text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50"
-                      style={
-                        pres.ready || pres.notInstalled
-                          ? { backgroundColor: '#EFEFEF', color: '#333333' }
-                          : { backgroundColor: '#07C160', color: '#FFFFFF' }
-                      }
-                    >
-                      {checking ? '检测中…' : pres.actionLabel}
-                    </button>
-                    {pres.secondaryLabel && (
+            <div className="space-y-1.5">
+              {cliEndpoints.map((ep) => {
+                const h = healthById.get(ep.id)
+                const pres = getEndpointHealthPresentation(ep, h)
+                const palette = getTonePalette(pres.tone)
+                const checking = checkingEndpointIds.has(ep.id)
+                const providerName = getProviderDisplayName(ep.provider)
+                // Ready rows default to compact 1-line; non-ready rows expand cleanly so users immediately see action
+                const isExpanded = !pres.ready || expandedCliIds.has(ep.id)
+
+                return (
+                  <div
+                    key={ep.id}
+                    className="group/cli rounded-[8px] border border-[#EFEFEF] bg-[#FAFAFB] px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-h-[24px]">
                       <button
                         type="button"
-                        onClick={() =>
-                          setInstallTipProvider(
-                            installTipProvider === getProviderDisplayName(ep.provider) ? null : getProviderDisplayName(ep.provider),
-                          )
-                        }
-                        className="px-2.5 py-1 rounded-[6px] text-[12px] text-[#666666] hover:bg-[#EFEFEF] cursor-pointer"
+                        onClick={() => toggleCliExpand(ep.id)}
+                        className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
                       >
-                        {pres.secondaryLabel}
+                        <span className="text-[13px] font-medium text-[#191919] truncate">
+                          {providerName}
+                        </span>
                       </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {pres.ready && !isExpanded && (
+                          <button
+                            type="button"
+                            disabled={checking}
+                            onClick={() => void onCheckEndpoint(ep)}
+                            className="opacity-0 group-hover/cli:opacity-100 focus:opacity-100 text-[11px] text-[#7A7A7D] hover:text-[#191919] cursor-pointer transition-opacity"
+                          >
+                            {checking ? '检测中…' : '重测'}
+                          </button>
+                        )}
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{ backgroundColor: palette.bg, color: palette.text }}
+                        >
+                          <span
+                            className="w-[6px] h-[6px] rounded-full"
+                            style={{ backgroundColor: palette.dot }}
+                          />
+                          {pres.badge}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="mt-1.5">
+                        <p className="text-[11.5px] text-[#6E6E70] leading-[1.45]">
+                          {pres.description}
+                        </p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={checking}
+                            onClick={() => void onCheckEndpoint(ep)}
+                            className="px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-50"
+                            style={
+                              pres.ready || pres.notInstalled
+                                ? { backgroundColor: '#EFEFEF', color: '#333333' }
+                                : { backgroundColor: '#07C160', color: '#FFFFFF' }
+                            }
+                          >
+                            {checking ? '检测中…' : pres.actionLabel}
+                          </button>
+                          {pres.secondaryLabel && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInstallTipProvider(
+                                  installTipProvider === providerName ? null : providerName,
+                                )
+                              }
+                              className="px-2 py-1 rounded-[6px] text-[11.5px] text-[#666666] hover:bg-[#EFEFEF] cursor-pointer"
+                            >
+                              {pres.secondaryLabel}
+                            </button>
+                          )}
+                        </div>
+                        {installTipProvider === providerName && (
+                          <p className="mt-2 text-[11px] text-[#7A7A7D] bg-white rounded-[6px] p-2 border border-[#EFEFEF]">
+                            请按 {providerName} 官方指引安装命令行工具并登录，再点击「重新检测」。
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
-                  {installTipProvider === getProviderDisplayName(ep.provider) && (
-                    <p className="mt-2 text-[11.5px] text-[#7A7A7D] bg-white rounded-[6px] p-2 border border-[#EFEFEF]">
-                      请按 {getProviderDisplayName(ep.provider)} 官方指引安装命令行工具并登录，再点击「重新检测」。
-                    </p>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          <div className="mt-3 pt-3 border-t border-[#EFEFEF]">
-            <div className="text-[11px] font-medium text-[#9E9E9E] mb-1.5">更多服务（即将支持）</div>
-            <div className="space-y-1">
-              {RESERVED_ENGINES.map((item) => (
-                <div
-                  key={item.name}
-                  className="flex items-center justify-between text-[12px] text-[#A5A4A8] py-0.5"
-                >
-                  <span>{item.name}</span>
-                  <span className="text-[11px]">{item.note}</span>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
+
+          {/* Group 2: API 服务（按量计费） */}
+          <div className="mt-3.5 pt-3 border-t border-[#EFEFEF]">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11.5px] font-medium text-[#7A7A7D]">
+                API 服务（按量计费）
+              </span>
+              {onOpenAddApi && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleServicePopover(false)
+                    onOpenAddApi()
+                  }}
+                  className="text-[12px] font-medium text-[#07C160] hover:text-[#06AD56] cursor-pointer"
+                >
+                  + 添加 API
+                </button>
+              )}
+            </div>
+
+            {cloudApiEndpoints.length > 0 ? (
+              <div className="space-y-1.5">
+                {cloudApiEndpoints.map(renderApiCard)}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleServicePopover(false)
+                  onOpenAddApi?.()
+                }}
+                className="w-full h-[56px] px-3 rounded-[8px] border border-dashed border-[#DCDCDD] bg-white hover:bg-[#FAFAFB] flex items-center justify-between text-[12px] text-[#7A7A7D] cursor-pointer"
+              >
+                <span>还没有添加 API 服务</span>
+                <span className="text-[#07C160] font-medium">去添加 &gt;</span>
+              </button>
+            )}
+          </div>
+
+          {/* Group 3: 本地模型 */}
+          {localModelEndpoints.length > 0 && (
+            <div className="mt-3.5 pt-3 border-t border-[#EFEFEF]">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11.5px] font-medium text-[#7A7A7D]">本地模型</span>
+                <span
+                  className="px-1.5 py-[1px] rounded-[4px] text-[10.5px]"
+                  style={{
+                    backgroundColor: 'var(--wx-billing-local-bg)',
+                    color: 'var(--wx-billing-local-text)',
+                  }}
+                >
+                  免密钥
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {localModelEndpoints.map(renderApiCard)}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -454,7 +669,7 @@ export function NavRail({
         <div
           role="menu"
           aria-label="更多菜单"
-          className="wx-popover absolute left-[64px] bottom-[18px] z-50 w-[180px] rounded-[8px] py-1.5 text-[13px] text-[#191919]"
+          className="wx-popover absolute left-[64px] bottom-[18px] z-50 w-[184px] rounded-[8px] py-1.5 text-[13px] text-[#191919]"
         >
           <button
             type="button"
@@ -463,20 +678,33 @@ export function NavRail({
             onClick={() => {
               setMoreMenuOpen(false)
               onToggleServicePopover(true)
-              for (const ep of endpoints) {
-                void onCheckEndpoint(ep)
-              }
+              handleCheckAllLocalCli()
             }}
             className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
           >
             重新检测本机服务
           </button>
+          {onOpenAddApi && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMoreMenuOpen(false)
+                onOpenAddApi()
+              }}
+              className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
+            >
+              添加 API 模型服务
+            </button>
+          )}
+          <div className="my-1 border-t border-[#EFEFEF]" />
           <button
             type="button"
             role="menuitem"
             onClick={() => {
               setMoreMenuOpen(false)
-              setAboutOpen(true)
+              if (onOpenAbout) onOpenAbout()
+              else setLocalAboutOpen(true)
             }}
             className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
           >
@@ -485,41 +713,8 @@ export function NavRail({
         </div>
       )}
 
-      {/* Lightweight About Dialog */}
-      {aboutOpen && (
-        <div
-          role="dialog"
-          aria-label="关于 Y信"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25"
-          onClick={() => setAboutOpen(false)}
-        >
-          <div
-            className="wx-popover w-[320px] rounded-[12px] p-5 text-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mx-auto w-[44px] h-[44px] rounded-[10px] bg-[#07C160] text-white flex items-center justify-center text-[20px] font-semibold">
-              Y
-            </div>
-            <h3 className="mt-3 text-[15px] font-semibold text-[#111111]">Y信（yxin）</h3>
-            <p className="mt-1.5 text-[12.5px] text-[#6E6E70] leading-relaxed">
-              只要会用微信，就会用多模型协作。
-              <br />
-              记录保存在本机。对话时会将相关内容和角色记忆发送给所选服务。
-            </p>
-            <div className="mt-3 text-[11.5px] text-[#9E9E9E] space-y-1 text-left bg-[#F7F7F8] rounded-[8px] p-2.5">
-              <div>Enter：发送消息　·　Shift + Enter：换行</div>
-              <div>@：群聊内点名成员　·　右键气泡：引用 / 复制</div>
-              <div>⌘F：搜索会话或联系人</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAboutOpen(false)}
-              className="mt-4 w-full py-1.5 rounded-[6px] bg-[#07C160] hover:bg-[#06AD56] text-white text-[13px] font-medium cursor-pointer"
-            >
-              知道了
-            </button>
-          </div>
-        </div>
+      {localAboutOpen && (
+        <AboutYChatModal version={appVersion} onClose={() => setLocalAboutOpen(false)} />
       )}
     </aside>
   )

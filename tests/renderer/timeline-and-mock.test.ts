@@ -88,6 +88,10 @@ describe('timeline event stream replay & deduplication (contracts.md §5.2)', ()
         },
       ],
       throughEventSeq: 4,
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      oldestLoadedMsgSeq: 2,
+      newestLoadedMsgSeq: 2,
     }
 
     const frame5: RunEvent = {

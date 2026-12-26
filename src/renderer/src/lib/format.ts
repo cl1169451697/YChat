@@ -1,8 +1,13 @@
 import {
   ErrorCode,
+  type ApiIssue,
+  type ApiView,
+  type BillingKind,
+  type CliView,
   type Drift,
   type EndpointHealth,
   type EndpointView,
+  type EndpointViewV3,
   type Id,
   type LockState,
   type MessagePart,
@@ -150,6 +155,196 @@ export function isEndpointReady(health: EndpointHealth | undefined): boolean {
       health.auth === 'verified' &&
       health.protocol === 'ok',
   )
+}
+
+export function isApiEndpoint(ep: EndpointViewV3 | EndpointView): ep is ApiView {
+  return ep.provider === 'api' && 'billingKind' in ep
+}
+
+export function isCliEndpoint(ep: EndpointViewV3 | EndpointView): ep is CliView {
+  return ep.provider !== 'api' && ep.provider !== 'gemini-cli'
+}
+
+export function getEndpointLabel(ep: EndpointViewV3 | EndpointView): string {
+  if (isApiEndpoint(ep)) return ep.label
+  if ('label' in ep && typeof ep.label === 'string' && ep.label) return ep.label
+  return getProviderDisplayName(ep.provider)
+}
+
+export function getBillingKind(ep: EndpointViewV3 | EndpointView): BillingKind {
+  if ('billingKind' in ep) return ep.billingKind
+  return ep.provider === 'api' ? 'api_payg' : 'local_subscription'
+}
+
+export function getBillingMeta(kind: BillingKind): {
+  shortBadge: string
+  cardBadge: string
+  groupTitle: string
+  description: string
+  bg: string
+  text: string
+} {
+  switch (kind) {
+    case 'local_subscription':
+      return {
+        shortBadge: '本机',
+        cardBadge: '本机账号',
+        groupTitle: '本机工具（随本机账号）',
+        description: '已连接本机账号，用量和费用以服务方显示为准。',
+        bg: 'var(--wx-billing-cli-bg)',
+        text: 'var(--wx-billing-cli-text)',
+      }
+    case 'api_payg':
+      return {
+        shortBadge: 'API · 按量',
+        cardBadge: 'API 按量',
+        groupTitle: 'API 服务（按量计费）',
+        description: '通过 API Key 调用（按量计费），费用以服务商账单为准。',
+        bg: 'var(--wx-billing-api-bg)',
+        text: 'var(--wx-billing-api-text)',
+      }
+    case 'local_model':
+      return {
+        shortBadge: '本地模型',
+        cardBadge: '本地模型',
+        groupTitle: '本地模型',
+        description: '连接本机运行的模型服务，无需 API Key。',
+        bg: 'var(--wx-billing-local-bg)',
+        text: 'var(--wx-billing-local-text)',
+      }
+  }
+}
+
+export type ApiHealthPresentation = {
+  tone: EndpointHealthTone
+  badge: string
+  usable: boolean
+  issueText: string | null
+}
+
+export function formatApiTestError(
+  code: ErrorCode | ApiIssue | null | undefined,
+  modelName?: string,
+): string {
+  switch (code) {
+    case ErrorCode.AUTH_REQUIRED:
+      return 'API Key 无效或已过期，请核对后重新粘贴'
+    case ErrorCode.MODEL_NOT_FOUND:
+      return modelName
+        ? `该服务未找到模型「${modelName}」或当前账号无调用权限，请检查模型名`
+        : '该服务未找到该模型或当前账号无调用权限，请检查模型名'
+    case ErrorCode.NETWORK_ERROR:
+    case ErrorCode.PROBE_TIMEOUT:
+      return '暂时无法连接到该地址，请检查网络，或确认本地服务已启动'
+    case ErrorCode.RATE_LIMITED:
+    case ErrorCode.QUOTA_EXHAUSTED:
+      return '服务商提示余额不足或请求受限，请前往对应平台查看账户状态'
+    case ErrorCode.INVALID_URL:
+      return '接口地址需使用 HTTPS，或仅限本机地址（127.0.0.1 / localhost）'
+    case ErrorCode.KEYCHAIN_UNAVAILABLE:
+      return '系统密钥保护不可用，请检查系统设置后重试'
+    case ErrorCode.PROTOCOL_ERROR:
+      return '服务响应异常，请检查接口地址与协议类型'
+    default:
+      return code ? formatErrorCode(code as ErrorCode) : '连接检查未通过，请稍后重试'
+  }
+}
+
+export function getApiHealthPresentation(ep: ApiView): ApiHealthPresentation {
+  switch (ep.health.state) {
+    case 'ready':
+      return { tone: 'ok', badge: '已就绪', usable: true, issueText: null }
+    case 'metadata-ok':
+      return { tone: 'ok', badge: '连接成功', usable: true, issueText: null }
+    case 'unsupported':
+      return { tone: 'muted', badge: '已跳过', usable: false, issueText: null }
+    case 'failed':
+      return {
+        tone: 'error',
+        badge: '连接异常',
+        usable: false,
+        issueText: formatApiTestError(ep.health.issue, ep.model),
+      }
+    case 'untested':
+    default:
+      return { tone: 'unknown', badge: '未测试', usable: false, issueText: null }
+  }
+}
+
+export function isEndpointUsable(
+  ep: EndpointViewV3 | EndpointView,
+  cliHealth?: EndpointHealth,
+): boolean {
+  if (isApiEndpoint(ep)) {
+    if (ep.archivedAt !== null) return false
+    return ep.health.state === 'ready' || ep.health.state === 'metadata-ok'
+  }
+  return isEndpointReady(cliHealth)
+}
+
+export function shouldShowServiceWarningDot(
+  endpoints: readonly (EndpointViewV3 | EndpointView)[],
+  health: readonly EndpointHealth[],
+): boolean {
+  if (endpoints.length === 0) return false
+  const healthById = new Map(health.map((h) => [h.endpointId, h]))
+  const usableCount = endpoints.filter((ep) => isEndpointUsable(ep, healthById.get(ep.id))).length
+
+  if (usableCount === 0) {
+    return true
+  }
+
+  // If at least 1 service is usable, missing optional CLIs are exempt;
+  // only warn on explicitly failed API endpoints or previously-verified CLIs with explicit auth/protocol errors.
+  for (const ep of endpoints) {
+    if (isApiEndpoint(ep)) {
+      if (ep.archivedAt === null && ep.health.state === 'failed') return true
+      continue
+    }
+    const h = healthById.get(ep.id)
+    if (!h) continue
+    if (h.probeIssue === 'NOT_INSTALLED' || h.cli === 'missing') continue
+    const previouslyVerified = 'previouslyVerified' in ep ? ep.previouslyVerified : false
+    const hasExplicitCliFailure =
+      h.auth === 'required' ||
+      h.protocol === 'failed' ||
+      h.cli === 'unsupported' ||
+      h.probeIssue === 'AUTH_REQUIRED' ||
+      h.probeIssue === 'unsafe_executable'
+    if (previouslyVerified && hasExplicitCliFailure) return true
+    if (!('previouslyVerified' in ep) && hasExplicitCliFailure) return true
+  }
+
+  return false
+}
+
+export function formatContactListEngineLabel(ep: EndpointViewV3 | EndpointView): string {
+  if (isApiEndpoint(ep)) {
+    return ep.billingKind === 'local_model' ? ep.label : `${ep.label} · API`
+  }
+  return getProviderDisplayName(ep.provider)
+}
+
+export function formatMentionEngineLabel(ep: EndpointViewV3 | EndpointView): string {
+  if (isApiEndpoint(ep)) {
+    return ep.billingKind === 'local_model' ? `${ep.label} (本地)` : `${ep.label} (API)`
+  }
+  return getProviderDisplayName(ep.provider)
+}
+
+export function formatEndpointSelectOption(
+  ep: EndpointViewV3 | EndpointView,
+  cliHealth?: EndpointHealth,
+): string {
+  if (isApiEndpoint(ep)) {
+    if (ep.billingKind === 'local_model') {
+      return `${ep.label} · ${ep.model}（本地）`
+    }
+    return `${ep.label} · ${ep.model}（API 按量）`
+  }
+  const name = getProviderDisplayName(ep.provider)
+  const notInstalled = cliHealth?.probeIssue === 'NOT_INSTALLED' || cliHealth?.cli === 'missing'
+  return notInstalled ? `${name}（未安装）` : `${name}（本机）`
 }
 
 export function formatErrorCode(code: ErrorCode, fallback?: string): string {

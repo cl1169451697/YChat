@@ -1,6 +1,12 @@
-import type { EventV2, MessageV2, SnapshotV2 } from '@shared/contracts'
+import type {
+  EventV2,
+  HistoryPage,
+  MessageV2,
+  SnapshotV3,
+  TimelineV3,
+} from '@shared/contracts'
 
-export type TimelineData = NonNullable<SnapshotV2['timeline']>
+export type TimelineData = TimelineV3
 export type TimelineRunView = TimelineData['runs'][number]
 
 export type ApplyEventOutcome =
@@ -9,7 +15,7 @@ export type ApplyEventOutcome =
   | { status: 'resync'; reason: 'gap' | 'chat_changed' | 'missing_projection' | 'rev_jump' }
 
 /**
- * Pure event projection conforming to contracts.md §5.1–§5.2 and Phase 2 C4/C5/C7:
+ * Pure event projection conforming to contracts.md §5.1–§5.2 and Phase 2/3:
  * - Deduplicates by `(chatId, eventSeq)` (frames <= lastAppliedEventSeq are ignored)
  * - Detects gaps (`eventSeq > lastAppliedEventSeq + 1`) and requests resync
  * - `chat.changed(reason='execution')` merges `executionSummary` in place by `replyId` & monotonic `rev`
@@ -170,12 +176,91 @@ export function applyRunEventToTimeline(
 }
 
 /**
+ * Prepends an older history page (`messages.listBefore`) onto the active timeline.
+ * - Deduplicates messages by id, keeping the higher `rev`
+ * - Deduplicates dispatches by id and runs by `(id, generation)`
+ * - Never advances `throughEventSeq` (architecture-and-contracts.md §7.1)
+ */
+export function prependHistoryPage(
+  current: TimelineData,
+  page: HistoryPage,
+): TimelineData {
+  if (page.chatId !== current.chat.id) return current
+
+  const msgMap = new Map<string, MessageV2>()
+  for (const m of page.messages) {
+    msgMap.set(m.id, m)
+  }
+  for (const m of current.messages) {
+    const existing = msgMap.get(m.id)
+    if (!existing || m.rev >= existing.rev) {
+      msgMap.set(m.id, m)
+    }
+  }
+  const mergedMessages = [...msgMap.values()].sort(
+    (a, b) => a.msgSeq - b.msgSeq || a.id.localeCompare(b.id),
+  )
+
+  const dispatchMap = new Map<string, TimelineData['dispatches'][number]>()
+  for (const d of page.dispatches) dispatchMap.set(d.id, d)
+  for (const d of current.dispatches) {
+    const existing = dispatchMap.get(d.id)
+    if (!existing || d.rev >= existing.rev) dispatchMap.set(d.id, d)
+  }
+
+  const runMap = new Map<string, TimelineRunView>()
+  for (const r of page.runs) runMap.set(`${r.id}:${r.generation}`, r)
+  for (const r of current.runs) runMap.set(`${r.id}:${r.generation}`, r)
+
+  const oldest = mergedMessages[0]?.msgSeq ?? null
+  const newest = mergedMessages[mergedMessages.length - 1]?.msgSeq ?? null
+
+  return {
+    ...current,
+    messages: mergedMessages,
+    dispatches: [...dispatchMap.values()],
+    runs: [...runMap.values()],
+    hasMoreBefore: page.hasMoreBefore,
+    oldestLoadedMsgSeq: oldest,
+    newestLoadedMsgSeq: newest,
+    // Never advance live subscription watermark from a historical page
+    throughEventSeq: current.throughEventSeq,
+  }
+}
+
+/**
+ * Switches the visible timeline window to a remote historical segment loaded via
+ * `messages.loadAround` without fabricating continuity with the latest page or
+ * advancing the live subscription watermark.
+ */
+export function applyLoadedAroundPage(
+  current: TimelineData,
+  page: HistoryPage,
+): TimelineData {
+  if (page.chatId !== current.chat.id) return current
+  const sortedMessages = [...page.messages].sort(
+    (a, b) => a.msgSeq - b.msgSeq || a.id.localeCompare(b.id),
+  )
+  return {
+    ...current,
+    messages: sortedMessages,
+    dispatches: [...page.dispatches],
+    runs: [...page.runs],
+    hasMoreBefore: page.hasMoreBefore,
+    hasMoreAfter: page.hasMoreAfter,
+    oldestLoadedMsgSeq: page.oldestLoadedMsgSeq,
+    newestLoadedMsgSeq: page.newestLoadedMsgSeq,
+    throughEventSeq: current.throughEventSeq,
+  }
+}
+
+/**
  * Merges a left-panel `snapshot({})` refresh without clobbering the active timeline,
  * while syncing `ChatSummaryV2.lockState` onto the open workspace banner per contracts.md §5.2.
  */
 export function mergeLeftSnapshot(
   currentTimeline: TimelineData | null,
-  leftSnapshot: SnapshotV2,
+  leftSnapshot: SnapshotV3,
 ): TimelineData | null {
   if (!currentTimeline) return null
   const matchingSummary = leftSnapshot.chats.find(

@@ -368,3 +368,106 @@ export function WeChatWatermark({ size = 84 }: { size?: number }) {
     </svg>
   )
 }
+
+/* ============================================================================
+ * Phase 3: YChat App Icon, Keychain Lock, Visibility, Scroll Capsule & Win32 Controls
+ * ========================================================================== */
+export function YChatAppIcon({ size = 48 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true" className="shrink-0">
+      <rect width="48" height="48" rx="11" fill="#07C160" />
+      <path
+        d="M24 10.5c-8.2 0-14.8 5.4-14.8 12.1 0 3.7 2 7 5.2 9.2l-1.3 4.8 5.1-2.5c1.8.5 3.8.8 5.8.8 8.2 0 14.8-5.4 14.8-12.2S32.2 10.5 24 10.5Z"
+        fill="#FFFFFF"
+      />
+      <path
+        d="M19.3 17.6 24 23.8l4.7-6.2M24 23.8v5.8"
+        stroke="#07C160"
+        strokeWidth="3.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+export function LockSmallIcon({ size = 12, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <rect x="3.2" y="7" width="9.6" height="6.8" rx="1.6" />
+      <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" />
+    </svg>
+  )
+}
+
+export function EyeIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M2.2 10s2.8-5 7.8-5 7.8 5 7.8 5-2.8 5-7.8 5-7.8-5-7.8-5Z" />
+      <circle cx="10" cy="10" r="2.2" />
+    </svg>
+  )
+}
+
+export function EyeOffIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M3 3l14 14" />
+      <path d="M8.6 8.7a2.1 2.1 0 0 0 2.7 2.7" />
+      <path d="M5.5 5.6C3.5 6.9 2.2 10 2.2 10s2.8 5 7.8 5c1.5 0 2.9-.4 4.1-1.1" />
+      <path d="M12.2 5.4c3.4.9 5.6 4.6 5.6 4.6s-.8 1.5-2.3 2.8" />
+    </svg>
+  )
+}
+
+export function ArrowDownIcon({ size = 13, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M8 3.2v9.4" />
+      <polyline points="4.5,9.3 8,12.8 11.5,9.3" />
+    </svg>
+  )
+}
+
+export function DoubleArrowDownIcon({ size = 13, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <polyline points="4.2,4.5 8,8.2 11.8,4.5" />
+      <polyline points="4.2,8.5 8,12.2 11.8,8.5" />
+    </svg>
+  )
+}
+
+export function WinMinimizeIcon({ size = 11, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.15" aria-hidden="true" {...props}>
+      <line x1="1" y1="6" x2="11" y2="6" />
+    </svg>
+  )
+}
+
+export function WinMaximizeIcon({ size = 11, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.15" aria-hidden="true" {...props}>
+      <rect x="1.6" y="1.6" width="8.8" height="8.8" rx="0.6" />
+    </svg>
+  )
+}
+
+export function WinRestoreIcon({ size = 11, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.15" aria-hidden="true" {...props}>
+      <rect x="1.6" y="3.4" width="7" height="7" rx="0.5" />
+      <path d="M3.4 3.4V2a.4.4 0 0 1 .4-.4h6.2a.4.4 0 0 1 .4.4v6.2a.4.4 0 0 1-.4.4H8.6" />
+    </svg>
+  )
+}
+
+export function WinCloseIcon({ size = 11, ...props }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true" {...props}>
+      <line x1="1.8" y1="1.8" x2="10.2" y2="10.2" />
+      <line x1="10.2" y1="1.8" x2="1.8" y2="10.2" />
+    </svg>
+  )
+}

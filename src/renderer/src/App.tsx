@@ -1,24 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ErrorCode,
+  HISTORY_PAGE_SIZE,
+  HISTORY_RADIUS,
+  type ApiView,
   type ContactGroup,
   type ContactInput,
   type ContactView,
+  type DeleteReview,
   type EndpointView,
   type Id,
   type MessagePart,
+  type Onboarding,
   type PathRequest,
+  type Platform,
+  type QuoteSnapshot,
   type Selected,
-  type SnapshotV2 as Snapshot,
+  type SnapshotV3 as Snapshot,
 } from '@shared/contracts'
 import {
   createClientMsgId,
+  formatApiTestError,
   formatErrorCode,
+  isCliEndpoint,
 } from '@renderer/lib/format'
 import type { MockWriteConfirmRequest } from '@renderer/lib/mock-yxin-client'
 import {
+  applyLoadedAroundPage,
   applyRunEventToTimeline,
   mergeLeftSnapshot,
+  prependHistoryPage,
   type TimelineData,
 } from '@renderer/lib/timeline-sync'
 import {
@@ -26,6 +37,7 @@ import {
   getYxinClient,
   type YxinClient,
 } from '@renderer/lib/yxin-client'
+import { ApiEndpointModal } from './components/ApiEndpointModal'
 import type { AvatarMemberLookup } from './components/Avatar'
 import { ChatListPanel } from './components/ChatListPanel'
 import { ChatWorkspace } from './components/ChatWorkspace'
@@ -42,6 +54,9 @@ import {
   WriteConfirmDialog,
 } from './components/Modals'
 import { NavRail, type NavTab } from './components/NavRail'
+import { OnboardingView } from './components/OnboardingView'
+import { AboutYChatModal, DeleteApiModal } from './components/Phase3Modals'
+import { WinWindowControls } from './components/WinWindowControls'
 
 type InitialPreviewOverrides = {
   tab: NavTab
@@ -49,6 +64,7 @@ type InitialPreviewOverrides = {
   contactFilter: string | null
   openMentionMenu: boolean
   openServicePopover: boolean
+  openAddApiModal: boolean
   openWriteConfirmDemo: boolean
   workspaceDemo: 'announcement' | 'group-files' | 'diff' | 'rollback-drift' | 'verify-stop' | null
 }
@@ -61,6 +77,7 @@ function readPreviewOverrides(): InitialPreviewOverrides {
       contactFilter: null,
       openMentionMenu: false,
       openServicePopover: false,
+      openAddApiModal: false,
       openWriteConfirmDemo: false,
       workspaceDemo: null,
     }
@@ -84,6 +101,7 @@ function readPreviewOverrides(): InitialPreviewOverrides {
     contactFilter: params.get('contact'),
     openMentionMenu: demo === 'mention',
     openServicePopover: demo === 'service',
+    openAddApiModal: demo === 'add-api',
     openWriteConfirmDemo: demo === 'write-confirm',
     workspaceDemo,
   }
@@ -108,6 +126,27 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   const [presetAvatars, setPresetAvatars] = useState<Id[]>([])
   const [checkingEndpointIds, setCheckingEndpointIds] = useState<ReadonlySet<Id>>(() => new Set())
   const [servicePopoverOpen, setServicePopoverOpen] = useState(previewOverrides.openServicePopover)
+
+  // Phase 3: Platform info, window state, onboarding, API modals, pagination
+  const [platform, setPlatform] = useState<Platform>(
+    () => mockClient?.getInitialPlatform() ?? 'darwin',
+  )
+  const [appVersion, setAppVersion] = useState<string>('0.2.0')
+  const [isMaximized, setIsMaximized] = useState<boolean>(false)
+  const [onboarding, setOnboarding] = useState<Onboarding | null>(null)
+  const [onboardingDetecting, setOnboardingDetecting] = useState(false)
+  const [onboardingCompleting, setOnboardingCompleting] = useState(false)
+  const [onboardingError, setOnboardingError] = useState<string | null>(null)
+  const [apiModal, setApiModal] = useState<{ open: boolean; editing: ApiView | null }>(() => ({
+    open: previewOverrides.openAddApiModal,
+    editing: null,
+  }))
+  const [deleteApiTarget, setDeleteApiTarget] = useState<{
+    endpoint: ApiView
+    review: DeleteReview
+  } | null>(null)
+  const [aboutOpen, setAboutOpen] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
 
   // Composer / workspace transient states
   const [composerBanner, setComposerBanner] = useState<{
@@ -161,6 +200,8 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   const leftRefreshDirtyRef = useRef(false)
   const mountedRef = useRef(true)
   const timelineRef = useRef<TimelineData | null>(null)
+  const onboardingSupportedRef = useRef(false)
+  const loadingOlderRef = useRef(false)
 
   // IPC may replay multiple events in one React render. Keep projection and
   // cursor in step synchronously, including during subscription setup.
@@ -192,12 +233,18 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
     }
   }, [mockClient])
 
-  // Global Cmd+F focuses search bar
+  // Global shortcuts: Cmd+F search, Cmd+, services, Cmd+Shift+A add API
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         searchInputRef.current?.focus()
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault()
+        setServicePopoverOpen((v) => !v)
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        setApiModal({ open: true, editing: null })
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -215,10 +262,17 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       const res = await client.snapshot({})
       if (!mountedRef.current) return
       if (res.ok) {
-        const ids = new Set(res.data.archivedContacts.map(c => c.id))
-        setSnapshot({ ...res.data, archivedContacts: [
-          ...res.data.archivedContacts, ...archived.current.filter(c => !ids.has(c.id)),
-        ] })
+        const ids = new Set(res.data.archivedContacts.map((c) => c.id))
+        setSnapshot({
+          ...res.data,
+          archivedContacts: [
+            ...res.data.archivedContacts,
+            ...archived.current.filter((c) => !ids.has(c.id)),
+          ],
+        })
+        if (onboardingSupportedRef.current) {
+          setOnboarding(res.data.onboarding)
+        }
         replaceTimeline(mergeLeftSnapshot(timelineRef.current, res.data))
       } else showToast(formatErrorCode(res.error.code, res.error.message))
     } finally {
@@ -230,10 +284,10 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
     }
   }, [client, replaceTimeline, showToast])
 
-  // Load a specific chat's timeline snapshot + mark read if unread
+  // Load a specific chat's latest timeline page (HISTORY_PAGE_SIZE = 50) + mark read if unread
   const loadChatTimeline = useCallback(
     async (chatId: Id): Promise<TimelineData | null> => {
-      const res = await client.snapshot({ chatId })
+      const res = await client.snapshot({ chatId, limit: HISTORY_PAGE_SIZE })
       if (!mountedRef.current || activeChatIdRef.current !== chatId) return null
       if (!res.ok) {
         if (res.error.code !== ErrorCode.INTERNAL) {
@@ -243,10 +297,18 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       }
       if (!res.data.timeline) return null
       const current = timelineRef.current
-      if (current?.chat.id === chatId && current.throughEventSeq > res.data.timeline.throughEventSeq)
+      if (
+        current?.chat.id === chatId &&
+        !current.hasMoreAfter &&
+        current.throughEventSeq > res.data.timeline.throughEventSeq
+      ) {
         return current
+      }
       archived.current = res.data.archivedContacts
       setSnapshot(res.data)
+      if (onboardingSupportedRef.current) {
+        setOnboarding(res.data.onboarding)
+      }
       replaceTimeline(res.data.timeline)
 
       const summary = res.data.chats.find((c) => c.chat.id === chatId)
@@ -268,28 +330,98 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       await Promise.all([loadChatTimeline(timelineChatId), refreshLeftSnapshot()])
   }, [timelineChatId, loadChatTimeline, refreshLeftSnapshot])
 
-  // Initial bootstrap: subscribeChats FIRST, then snapshot({}) per contracts.md §5.2
+  const handleDetectCli = useCallback(async () => {
+    setOnboardingDetecting(true)
+    setOnboardingError(null)
+    try {
+      const res = await client.onboarding.detectCli({})
+      if (!mountedRef.current) return
+      if (res.ok) {
+        setOnboarding((prev) => (prev ? { ...prev, scan: res.data } : prev))
+        await refreshLeftSnapshot()
+      } else if (res.error.code === ErrorCode.INTERNAL && res.error.message === 'NOT_IMPLEMENTED') {
+        // Fallback when Stage 1 CLI-only stub is mounted
+        const cliEps = (snapshot?.endpoints ?? []).filter(isCliEndpoint)
+        for (const ep of cliEps) {
+          await client.endpoint.check({ endpointId: ep.id, configRev: ep.configRev })
+        }
+        await refreshLeftSnapshot()
+      } else {
+        const msg = formatErrorCode(res.error.code, res.error.message)
+        setOnboardingError(msg)
+        showToast(msg)
+      }
+    } finally {
+      if (mountedRef.current) setOnboardingDetecting(false)
+    }
+  }, [client, refreshLeftSnapshot, showToast, snapshot?.endpoints])
+
+  // Initial bootstrap: subscribeChats, window.onStateChanged, app.onMenuAction, then app.info + onboarding.read + snapshot({})
   useEffect(() => {
     mountedRef.current = true
     let unsubscribeChats: (() => void) | null = null
+    let unsubscribeWindowState: (() => void) | null = null
+    let unsubscribeMenu: (() => void) | null = null
 
     async function init() {
-      const subRes = await client.subscribeChats(() => {
-        void refreshLeftSnapshot()
-      })
+      const [subRes, winSubRes, menuSubRes] = await Promise.all([
+        client.subscribeChats(() => {
+          void refreshLeftSnapshot()
+        }),
+        client.window.onStateChanged(({ isMaximized: nextMax }) => {
+          if (mountedRef.current) setIsMaximized(nextMax)
+        }),
+        client.app.onMenuAction((action) => {
+          if (!mountedRef.current) return
+          if (action === 'open-services') {
+            setServicePopoverOpen(true)
+          } else if (action === 'open-add-api') {
+            setApiModal({ open: true, editing: null })
+          } else if (action === 'open-about') {
+            setAboutOpen(true)
+          } else if (action === 'recheck-services') {
+            setServicePopoverOpen(true)
+            void client.onboarding.detectCli({}).then((res) => {
+              if (res.ok && mountedRef.current) {
+                setOnboarding((prev) => (prev ? { ...prev, scan: res.data } : prev))
+                void refreshLeftSnapshot()
+              }
+            })
+          }
+        }),
+      ])
       if (!mountedRef.current) {
         if (subRes.ok) subRes.data()
+        if (winSubRes.ok) winSubRes.data()
+        if (menuSubRes.ok) menuSubRes.data()
         return
       }
-      if (subRes.ok) {
-        unsubscribeChats = subRes.data
-      }
+      if (subRes.ok) unsubscribeChats = subRes.data
+      if (winSubRes.ok) unsubscribeWindowState = winSubRes.data
+      if (menuSubRes.ok) unsubscribeMenu = menuSubRes.data
 
-      const [snapRes, presetsRes] = await Promise.all([
+      // Re-read app.info() AFTER window.onStateChanged subscription succeeds (ui-spec Window Bar)
+      const [infoRes, onboardingRes, snapRes, presetsRes] = await Promise.all([
+        client.app.info(),
+        client.onboarding.read(),
         client.snapshot({}),
         client.avatar.presets(),
       ])
       if (!mountedRef.current) return
+
+      if (infoRes.ok) {
+        setPlatform(infoRes.data.platform)
+        setAppVersion(infoRes.data.version)
+        setIsMaximized(infoRes.data.isMaximized)
+      }
+
+      if (onboardingRes.ok) {
+        onboardingSupportedRef.current = true
+        setOnboarding(onboardingRes.data)
+      } else {
+        onboardingSupportedRef.current = false
+        setOnboarding(null)
+      }
 
       if (presetsRes.ok) {
         setPresetAvatars(presetsRes.data)
@@ -311,7 +443,9 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
               ? snapRes.data.chats.find((c) => c.hasStopUnverified) ?? snapRes.data.chats[0]
               : previewOverrides.chatFilter === 'drift'
                 ? snapRes.data.chats.find((c) => c.chat.title.includes('产品')) ?? snapRes.data.chats[0]
-                : snapRes.data.chats[0]
+                : previewOverrides.chatFilter === 'long'
+                  ? snapRes.data.chats.find((c) => c.chat.title.includes('600+')) ?? snapRes.data.chats[0]
+                  : snapRes.data.chats[0]
           if (initialChat) {
             setSelectedChatId(initialChat.chat.id)
           }
@@ -330,6 +464,8 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       mountedRef.current = false
       window.removeEventListener('focus', onWindowFocus)
       if (unsubscribeChats) unsubscribeChats()
+      if (unsubscribeWindowState) unsubscribeWindowState()
+      if (unsubscribeMenu) unsubscribeMenu()
     }
   }, [client, previewOverrides.chatFilter, previewOverrides.contactFilter, refreshLeftSnapshot])
 
@@ -418,6 +554,185 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }
+
+  // Phase 3 Handlers: Onboarding complete, API test/delete, history pagination & quote jump
+  const handleCompleteOnboarding = async (mode: 'enter' | 'enter_with_samples' | 'skip') => {
+    setOnboardingCompleting(true)
+    setOnboardingError(null)
+    try {
+      const res = await client.onboarding.complete({ mode })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setOnboardingError(formatErrorCode(res.error.code, res.error.message))
+        return
+      }
+      setOnboarding((prev) =>
+        prev ? { ...prev, required: false, completedAt: Date.now() } : prev,
+      )
+      await refreshLeftSnapshot()
+      if (res.data.createdContactIds && res.data.createdContactIds.length > 0) {
+        setSelectedContactId(res.data.createdContactIds[0])
+        setActiveTab('contacts')
+        showToast('已为您创建示例好友「开发」「审查」，随时可发起群聊')
+      }
+    } finally {
+      if (mountedRef.current) setOnboardingCompleting(false)
+    }
+  }
+
+  const handleTestSavedApi = async (ep: ApiView) => {
+    setCheckingEndpointIds((prev) => new Set(prev).add(ep.id))
+    try {
+      const res = await client.endpoint.testApi({
+        endpointId: ep.id,
+        configRev: ep.configRev,
+      })
+      if (!mountedRef.current) return
+      await refreshLeftSnapshot()
+      if (!res.ok) {
+        showToast(formatApiTestError(res.error.code, ep.model))
+      } else if (res.data.status === 'skipped_unsupported') {
+        showToast(res.data.message)
+      } else {
+        showToast(`连接成功（响应 ${res.data.latencyMs}ms），模型调用权限待确认`)
+      }
+    } finally {
+      setCheckingEndpointIds((prev) => {
+        const next = new Set(prev)
+        next.delete(ep.id)
+        return next
+      })
+    }
+  }
+
+  const handleRequestDeleteApi = async (ep: ApiView) => {
+    const res = await client.endpoint.inspectDelete({ endpointId: ep.id })
+    if (!mountedRef.current) return
+    if (!res.ok) {
+      showToast(formatErrorCode(res.error.code, res.error.message))
+      return
+    }
+    setServicePopoverOpen(false)
+    setDeleteApiTarget({ endpoint: ep, review: res.data })
+  }
+
+  const handleConfirmDeleteApi = async () => {
+    if (!deleteApiTarget) return
+    const { endpoint, review } = deleteApiTarget
+    const res = await client.endpoint.deleteApi({
+      endpointId: endpoint.id,
+      expectedRev: review.rev,
+      reviewId: review.reviewId,
+      disposition: review.disposition,
+    })
+    setDeleteApiTarget(null)
+    if (!mountedRef.current) return
+    if (!res.ok) {
+      showToast(formatErrorCode(res.error.code, res.error.message))
+      await refreshLeftSnapshot()
+      return
+    }
+    await refreshLeftSnapshot()
+    if (timelineRef.current) {
+      await loadChatTimeline(timelineRef.current.chat.id)
+    }
+    if (res.data.cleanup === 'pending') {
+      showToast(`已移除「${endpoint.label}」，本机凭证正在后台清理`)
+    } else if (res.data.op === 'archive') {
+      showToast(`已停用「${endpoint.label}」，历史聊天与角色记忆已保留`)
+    } else {
+      showToast(`已删除 API 服务「${endpoint.label}」`)
+    }
+  }
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    const current = timelineRef.current
+    if (
+      !current ||
+      loadingOlderRef.current ||
+      !current.hasMoreBefore ||
+      current.oldestLoadedMsgSeq === null
+    ) {
+      return
+    }
+    const targetChatId = current.chat.id
+    const beforeMsgSeq = current.oldestLoadedMsgSeq
+    loadingOlderRef.current = true
+    setLoadingOlder(true)
+    try {
+      const res = await client.messages.listBefore({
+        chatId: targetChatId,
+        beforeMsgSeq,
+        limit: HISTORY_PAGE_SIZE,
+      })
+      if (!mountedRef.current || activeChatIdRef.current !== targetChatId) return
+      if (!res.ok) {
+        if (res.error.code !== ErrorCode.INTERNAL) {
+          showToast(formatErrorCode(res.error.code, res.error.message))
+        }
+        return
+      }
+      const latest = timelineRef.current
+      if (!latest || latest.chat.id !== targetChatId) return
+      if (res.data.archivedContacts.length > 0) {
+        const existingIds = new Set(archived.current.map((c) => c.id))
+        archived.current = [
+          ...archived.current,
+          ...res.data.archivedContacts.filter((c) => !existingIds.has(c.id)),
+        ]
+      }
+      const merged = prependHistoryPage(latest, res.data)
+      // Do NOT advance live subscription watermark via replaceTimeline
+      timelineRef.current = merged
+      setTimeline(merged)
+    } finally {
+      loadingOlderRef.current = false
+      if (mountedRef.current) setLoadingOlder(false)
+    }
+  }, [client, showToast])
+
+  const handleLoadAroundQuote = useCallback(
+    async (quote: QuoteSnapshot): Promise<boolean> => {
+      const current = timelineRef.current
+      if (!current) return false
+      const targetChatId = current.chat.id
+      const res = await client.messages.loadAround({
+        chatId: targetChatId,
+        targetMsgSeq: quote.sourceMsgSeq,
+        radius: HISTORY_RADIUS,
+      })
+      if (!mountedRef.current || activeChatIdRef.current !== targetChatId) return false
+      if (!res.ok) {
+        showToast(formatErrorCode(res.error.code, res.error.message))
+        return false
+      }
+      // Verify sourceMessageId is actually present before scrolling & highlighting (arch §7.1)
+      if (!res.data.messages.some((m) => m.id === quote.sourceMessageId)) {
+        showToast('原消息已不可见，无法定位')
+        return false
+      }
+      const latest = timelineRef.current
+      if (!latest || latest.chat.id !== targetChatId) return false
+      if (res.data.archivedContacts.length > 0) {
+        const existingIds = new Set(archived.current.map((c) => c.id))
+        archived.current = [
+          ...archived.current,
+          ...res.data.archivedContacts.filter((c) => !existingIds.has(c.id)),
+        ]
+      }
+      const next = applyLoadedAroundPage(latest, res.data)
+      timelineRef.current = next
+      setTimeline(next)
+      return true
+    },
+    [client, showToast],
+  )
+
+  const handleReturnToLatest = useCallback(async () => {
+    const current = timelineRef.current
+    if (!current) return
+    await loadChatTimeline(current.chat.id)
+  }, [loadChatTimeline])
 
   // Handlers
   const handleCheckEndpoint = async (endpoint: EndpointView) => {
@@ -800,13 +1115,57 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   const totalUnread = chats.reduce((acc, c) => acc + c.unread, 0)
   const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? null
 
+  // Single-screen zero-friction WeChat white card onboarding (only when onboarding.read() reports required === true)
+  if (onboarding?.required) {
+    return (
+      <>
+        <OnboardingView
+          platform={platform}
+          onboarding={onboarding}
+          endpoints={endpoints}
+          health={health}
+          detecting={onboardingDetecting}
+          completing={onboardingCompleting}
+          errorMessage={onboardingError}
+          onDetectCli={handleDetectCli}
+          onComplete={handleCompleteOnboarding}
+          onOpenAddApi={() => setApiModal({ open: true, editing: null })}
+        />
+        {platform === 'win32' && (
+          <WinWindowControls client={client} isMaximized={isMaximized} />
+        )}
+        {apiModal.open && (
+          <ApiEndpointModal
+            client={client}
+            editingEndpoint={apiModal.editing}
+            onClose={() => setApiModal({ open: false, editing: null })}
+            onSaved={async () => {
+              await refreshLeftSnapshot()
+            }}
+            onCreateContactForEndpoint={(ep) => {
+              setCreateContactModal({ open: true, endpointId: ep.id })
+            }}
+          />
+        )}
+      </>
+    )
+  }
+
   return (
     <div
+      data-platform={platform}
       className="relative flex h-screen w-screen overflow-hidden"
       style={{ backgroundColor: 'var(--wx-chat-bg)' }}
     >
-      {/* Column 1: macOS WeChat 4.0 navigation rail */}
+      {/* Persistent Windows WeChat 4.0 top-right window controls (win32 only; darwin stays 100% native) */}
+      {platform === 'win32' && (
+        <WinWindowControls client={client} isMaximized={isMaximized} />
+      )}
+
+      {/* Column 1: WeChat 4.0 navigation rail (64px) */}
       <NavRail
+        platform={platform}
+        appVersion={appVersion}
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveTab(tab)
@@ -818,6 +1177,12 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
         chats={chats}
         checkingEndpointIds={checkingEndpointIds}
         onCheckEndpoint={handleCheckEndpoint}
+        onCheckAllCli={handleDetectCli}
+        onOpenAddApi={() => setApiModal({ open: true, editing: null })}
+        onEditApi={(ep) => setApiModal({ open: true, editing: ep })}
+        onTestApi={handleTestSavedApi}
+        onDeleteApi={handleRequestDeleteApi}
+        onOpenAbout={() => setAboutOpen(true)}
         onJumpToChat={(chatId, options) => {
           setActiveTab('chats')
           setSelectedChatId(chatId)
@@ -853,6 +1218,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
                   ...(endpoints[0]?.id ? { endpointId: endpoints[0].id } : {}),
                 })
               }
+              onOpenAddApi={() => setApiModal({ open: true, editing: null })}
             />
             <div
               onMouseDown={startListResize}
@@ -864,6 +1230,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
           {timeline ? (
             <ChatWorkspace
               key={timeline.chat.id}
+              platform={platform}
               client={client}
               timeline={timeline}
               chatSummary={chats.find((c) => c.chat.id === timeline.chat.id)}
@@ -877,6 +1244,10 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
               onDismissBanner={() => setComposerBanner(null)}
               sending={sending}
               awaitingWriteConfirm={awaitingWriteConfirm}
+              loadingOlder={loadingOlder}
+              onLoadOlder={handleLoadOlderMessages}
+              onLoadAroundQuote={handleLoadAroundQuote}
+              onReturnToLatest={handleReturnToLatest}
               onSend={handleSend}
               onCancelRun={handleCancelRun}
               onRevealDirectory={handleRevealDirectory}
@@ -894,6 +1265,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
             />
           ) : (
             <EmptyWorkspaceView
+              platform={platform}
               endpoints={endpoints}
               health={health}
               onOpenServiceSettings={() => setServicePopoverOpen(true)}
@@ -933,6 +1305,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
                   ...(preset?.cloneHint !== undefined ? { cloneHint: preset.cloneHint } : {}),
                 })
               }
+              onOpenAddApi={() => setApiModal({ open: true, editing: null })}
             />
             <div
               onMouseDown={startListResize}
@@ -944,6 +1317,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
           {selectedContact ? (
             <ContactDetailCard
               key={selectedContact.id}
+              platform={platform}
               client={client}
               contact={selectedContact}
               groups={groups}
@@ -967,6 +1341,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
             />
           ) : (
             <EmptyWorkspaceView
+              platform={platform}
               endpoints={endpoints}
               health={health}
               onOpenServiceSettings={() => setServicePopoverOpen(true)}
@@ -977,10 +1352,43 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       )}
 
       {(activeTab === 'favorites' || activeTab === 'discover') && (
-        <Phase2PlaceholderView kind={activeTab} listWidth={listWidth} />
+        <Phase2PlaceholderView platform={platform} kind={activeTab} listWidth={listWidth} />
       )}
 
       {/* Modals */}
+      {apiModal.open && (
+        <ApiEndpointModal
+          client={client}
+          editingEndpoint={apiModal.editing}
+          onClose={() => setApiModal({ open: false, editing: null })}
+          onSaved={async (ep, op) => {
+            await refreshLeftSnapshot()
+            showToast(op === 'create' ? `已添加 API 服务「${ep.label}」` : `已更新 API 服务「${ep.label}」`)
+          }}
+          onCreateContactForEndpoint={(ep) => {
+            setCreateContactModal({ open: true, endpointId: ep.id })
+          }}
+        />
+      )}
+
+      {deleteApiTarget && (
+        <DeleteApiModal
+          endpoint={deleteApiTarget.endpoint}
+          review={deleteApiTarget.review}
+          onClose={() => setDeleteApiTarget(null)}
+          onGoToContacts={() => {
+            setActiveTab('contacts')
+            const firstAffected = deleteApiTarget.review.affectedContacts[0]
+            if (firstAffected) setSelectedContactId(firstAffected.id)
+          }}
+          onConfirmDelete={handleConfirmDeleteApi}
+        />
+      )}
+
+      {aboutOpen && (
+        <AboutYChatModal version={appVersion} onClose={() => setAboutOpen(false)} />
+      )}
+
       {createContactModal.open && (
         <CreateContactModal
           client={client}
@@ -998,6 +1406,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
           {...(createContactModal.cloneHint !== undefined
             ? { cloneHint: createContactModal.cloneHint }
             : {})}
+          onOpenAddApi={() => setApiModal({ open: true, editing: null })}
           onClose={() => setCreateContactModal({ open: false })}
           onSubmit={handleCreateContact}
         />
@@ -1067,12 +1476,15 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
         />
       )}
 
-      {/* Subtle toast feedback */}
+      {/* Subtle toast feedback (macOS centered in right pane; win32 clears top-right 120px controls) */}
       {toast && (
         <div
           role="status"
-          className="fixed top-[12px] right-0 z-50 flex justify-center pointer-events-none"
-          style={{ left: `calc(var(--wx-rail-width) + min(${listWidth}px, var(--wx-list-limit)))` }}
+          className="fixed top-[12px] z-50 flex justify-center pointer-events-none"
+          style={{
+            left: `calc(var(--wx-rail-width) + min(${listWidth}px, var(--wx-list-limit)))`,
+            right: platform === 'win32' ? 120 : 0,
+          }}
         >
           <span className="max-w-[85%] line-clamp-2 break-words px-4 py-1 rounded-[8px] bg-[#2B2B2E]/90 text-white text-[12.5px] leading-4 shadow-md">
             {toast}

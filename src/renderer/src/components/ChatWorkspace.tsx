@@ -5,23 +5,27 @@ import {
   type ChatSummaryV2,
   type ContactGroup,
   type ContactView,
+  type ContactViewV3,
   type DiffSummary,
   type Drift,
   type EndpointHealth,
   type EndpointView,
+  type EndpointViewV3,
   type FileMeta,
   type GroupFile,
   type Id,
   type MessagePart,
   type MessageV2,
   type PathRequest,
+  type Platform,
+  type QuoteSnapshot,
   type Selected,
   type StoredSelection,
 } from '@shared/contracts'
 import {
+  formatContactListEngineLabel,
   formatErrorCode,
   formatLockState,
-  getProviderDisplayName,
 } from '@renderer/lib/format'
 import type { TimelineData } from '@renderer/lib/timeline-sync'
 import type { YxinClient } from '@renderer/lib/yxin-client'
@@ -47,12 +51,13 @@ import {
 } from './Phase2Modals'
 
 type ChatWorkspaceProps = {
+  platform?: Platform | undefined
   client?: YxinClient | undefined
   timeline: TimelineData
   chatSummary?: ChatSummaryV2 | undefined
-  contacts: readonly ContactView[]
+  contacts: readonly (ContactViewV3 | ContactView)[]
   groups: readonly ContactGroup[]
-  endpoints: readonly EndpointView[]
+  endpoints: readonly (EndpointViewV3 | EndpointView)[]
   health: readonly EndpointHealth[]
   resolveMember: AvatarMemberLookup
   preferRemoteProtocol: boolean
@@ -60,6 +65,10 @@ type ChatWorkspaceProps = {
   onDismissBanner: () => void
   sending: boolean
   awaitingWriteConfirm: boolean
+  loadingOlder?: boolean | undefined
+  onLoadOlder?: (() => Promise<void>) | undefined
+  onLoadAroundQuote?: ((quote: QuoteSnapshot) => Promise<boolean>) | undefined
+  onReturnToLatest?: (() => Promise<void>) | undefined
   onSend: (payload: {
     parts: MessagePart[]
     replyToMessageId?: Id
@@ -79,6 +88,7 @@ type ChatWorkspaceProps = {
 }
 
 export function ChatWorkspace({
+  platform = 'darwin',
   client,
   timeline,
   chatSummary,
@@ -92,6 +102,10 @@ export function ChatWorkspace({
   onDismissBanner,
   sending,
   awaitingWriteConfirm,
+  loadingOlder = false,
+  onLoadOlder,
+  onLoadAroundQuote,
+  onReturnToLatest,
   onSend,
   onCancelRun,
   onRevealDirectory,
@@ -213,6 +227,9 @@ export function ChatWorkspace({
     timeline.chat.kind === 'dm' ? contactById.get(timeline.chat.dmContactId) : undefined
   const dmEndpoint = dmContact ? endpointById.get(dmContact.endpointId) : undefined
   const dmArchived = timeline.chat.kind === 'dm' && !dmContact
+  const dmEndpointRemoved =
+    timeline.chat.kind === 'dm' &&
+    Boolean(dmContact && (('endpointRemoved' in dmContact && dmContact.endpointRemoved) || !dmEndpoint))
 
   const cancellableRun = timeline.runs.find(
     (r) => r.state === 'queued' || r.state === 'starting' || r.state === 'running',
@@ -241,6 +258,21 @@ export function ChatWorkspace({
         setHighlightedMsgId((cur) => (cur === messageId ? null : cur))
       }, 1300)
     })
+  }
+
+  const handleJumpToQuote = async (quote: QuoteSnapshot) => {
+    if (timeline.messages.some((m) => m.id === quote.sourceMessageId)) {
+      triggerHighlight(quote.sourceMessageId)
+      return
+    }
+    if (!onLoadAroundQuote) {
+      triggerHighlight(quote.sourceMessageId)
+      return
+    }
+    const found = await onLoadAroundQuote(quote)
+    if (found) {
+      triggerHighlight(quote.sourceMessageId)
+    }
   }
 
   const handleCopy = async (text: string) => {
@@ -492,11 +524,13 @@ export function ChatWorkspace({
         backgroundColor: 'var(--wx-chat-bg)',
       }}
     >
-      {/* Top 52px WeChat Header */}
+      {/* Top 52px WeChat Header (reserves 120px right zone on win32 so window controls never overlap '...') */}
       <header
-        className="window-drag shrink-0 flex items-center justify-between px-[20px] border-b"
+        className="window-drag shrink-0 flex items-center justify-between border-b"
         style={{
           height: 'var(--wx-header-height)',
+          paddingLeft: 20,
+          paddingRight: platform === 'win32' ? 128 : 20,
           backgroundColor: 'var(--wx-header-bg)',
           borderColor: timeline.chat.kind === 'project' ? 'transparent' : 'var(--wx-divider)',
         }}
@@ -513,10 +547,19 @@ export function ChatWorkspace({
               ? `${timeline.chat.title} (${activeGroupMembers.length + 1})`
               : timeline.chat.title}
           </h1>
-          {timeline.chat.kind === 'dm' && dmEndpoint && (
+          {timeline.chat.kind === 'dm' && dmEndpoint && !dmEndpointRemoved && (
             <span className="shrink-0 text-[11px] text-[#9E9E9E]">
-              {getProviderDisplayName(dmEndpoint.provider)}
+              {formatContactListEngineLabel(dmEndpoint)}
             </span>
+          )}
+          {dmEndpointRemoved && dmContact && (
+            <button
+              type="button"
+              onClick={() => onOpenContactCard(dmContact.id)}
+              className="shrink-0 text-[11px] text-[#B26A00] hover:underline cursor-pointer"
+            >
+              原服务已移除 · 去更换 &gt;
+            </button>
           )}
           {dmArchived && (
             <span className="shrink-0 text-[11px] text-[#A5A4A8]">（已归档 · 只读）</span>
@@ -698,7 +741,13 @@ export function ChatWorkspace({
         resolveMember={resolveMember}
         preferRemoteProtocol={preferRemoteProtocol}
         highlightedMessageId={highlightedMsgId}
+        hasMoreBefore={timeline.hasMoreBefore}
+        hasMoreAfter={timeline.hasMoreAfter}
+        loadingOlder={loadingOlder}
+        onLoadOlder={onLoadOlder}
+        onReturnToLatest={onReturnToLatest}
         onJumpToMessage={triggerHighlight}
+        onJumpToQuote={handleJumpToQuote}
         onQuoteMessage={(msg) => setQuotedMessage(msg)}
         onQuoteAttachment={(msg, att) => void handleQuoteMessageAttachment(msg, att)}
         onSaveAttachmentToGroup={handleSaveAttachmentToGroup}
@@ -741,7 +790,13 @@ export function ChatWorkspace({
         client={client}
         chatId={timeline.chat.id}
         chatKind={timeline.chat.kind}
-        disabledReason={dmArchived ? '该联系人已归档，当前私聊为只读历史记录。' : null}
+        disabledReason={
+          dmArchived
+            ? '该联系人已归档，当前私聊为只读历史记录。'
+            : dmEndpointRemoved
+              ? '原 API 服务已移除，历史聊天记录与记忆仍保留。请前往该联系人名片重新选择底层服务。'
+              : null
+        }
         groupMembers={activeGroupMembers}
         groups={groups}
         endpoints={endpoints}

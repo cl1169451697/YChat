@@ -17,6 +17,7 @@ type ChatListPanelProps = {
   onOpenCreateGroup: () => void
   onOpenCreateContact: () => void
   onOpenCloneContact: () => void
+  onOpenAddApi?: () => void
 }
 
 export function ChatListPanel({
@@ -32,6 +33,7 @@ export function ChatListPanel({
   onOpenCreateGroup,
   onOpenCreateContact,
   onOpenCloneContact,
+  onOpenAddApi,
 }: ChatListPanelProps) {
   const [plusOpen, setPlusOpen] = useState(false)
   const plusRef = useRef<HTMLDivElement>(null)
@@ -163,6 +165,22 @@ export function ChatListPanel({
               >
                 新建同类角色
               </button>
+              {onOpenAddApi && (
+                <>
+                  <div className="my-1 border-t border-[#EFEFEF]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPlusOpen(false)
+                      onOpenAddApi()
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
+                  >
+                    添加 API 模型服务
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
