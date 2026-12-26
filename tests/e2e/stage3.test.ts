@@ -71,7 +71,7 @@ function setup() {
     return { runtime, s: runtime.data.store, api, scope, controls }
   }
   onTestFinished(async () => {
-    await runtime.dispose()
+    await runtime?.dispose()
     rmSync(base, { recursive: true, force: true })
     vi.resetAllMocks()
   })

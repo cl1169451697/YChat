@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { extractFile, listPackage } from '@electron/asar'
 
 const mac = process.argv[2] === 'mac'
@@ -15,14 +16,15 @@ assert(!list.some(path => /\.(?:map|ts|db|sqlite|pem|key|node)$|\/(?:tests?|scri
 assert.deepEqual(list.filter(p => p.startsWith('/out/preload/')),['/out/preload/index.cjs'])
 for (const file of ['out/main/index.cjs','out/renderer/index.html','node_modules/zod/index.cjs'])
   assert(list.includes('/'+file),file)
-const html = extractFile(archive,'out/renderer/index.html').toString()
+// @electron/asar splits the lookup directory with the host's path.sep.
+const html = extractFile(archive,join('out','renderer','index.html')).toString()
 const refs = [...html.matchAll(/assets\/[\w.-]+\.(?:css|js)/g)]
 assert(refs.length >= 2)
 for (const [asset] of refs) assert(list.includes('/out/renderer/'+asset))
 const manifest = JSON.parse(extractFile(archive,'package.json'))
 assert.equal(manifest.productName,'Y信')
 assert.equal(manifest.main,'./out/main/index.cjs')
-const main = extractFile(archive,'out/main/index.cjs').toString()
+const main = extractFile(archive,join('out','main','index.cjs')).toString()
 for (const flag of ['node:sqlite','CREATE TABLE endpoints(', 'CREATE TABLE avatar_assets_v2(',
   'CREATE TABLE run_contexts(', 'CREATE TABLE app_state(', 'yxin-ui','preload/index.cjs'])
   assert(main.includes(flag),flag)

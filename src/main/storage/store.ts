@@ -1,7 +1,7 @@
 import { lockDataRoot } from '../platform/root-lock'
 import { owned } from '../platform/files'
 import { drivePath, pathKey } from '../platform/paths'
-import { localVolume, privateAcl } from '../platform/windows'
+import { initializeRoot, localVolume, privateAcl } from '../platform/windows'
 import { ensureRuntimeSchema } from './runtime-schema'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -56,9 +56,13 @@ export class YxinStore {
   constructor(root: string, readonly options: StoreOptions = {}) {
     check(isAbsolute(root))
     if (process.platform === 'win32') check(localVolume(drivePath(root)), ErrorCode.UNSAFE_PATH)
-    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const created = mkdirSync(root, { recursive: true, mode: 0o700 })
     const info = lstatSync(root)
-    check(info.isDirectory() && owned(root, info, 0o077), ErrorCode.UNSAFE_PATH, '请选择私有数据目录。')
+    // Only harden a directory this call created. Never rewrite the ACL of an
+    // existing directory, a selected workspace, or a shared temp parent.
+    const privateRoot = () => process.platform === 'win32' && created !== undefined
+      ? initializeRoot(root) : owned(root, info, 0o077)
+    check(info.isDirectory() && privateRoot(), ErrorCode.UNSAFE_PATH, '请选择私有数据目录。')
     this.root = realpathSync.native(root)
     if (process.platform === 'win32') check(pathKey(this.root) === pathKey(root), ErrorCode.UNSAFE_PATH)
     check(!openRoots.has(pathKey(this.root)), ErrorCode.LOCK_CONFLICT, '私有库已打开，请复用当前连接。')

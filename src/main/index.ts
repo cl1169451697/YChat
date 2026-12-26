@@ -10,6 +10,7 @@ import { APP_SCHEME, UI_URL, installProtocols } from './ipc/protocols'
 
 import { systemCredentials } from './credentials'
 import { selectDataRoot, privateAcl } from './platform'
+import { WindowsInspectionError } from './platform/windows'
 import { installMenu } from './window/menu'
 
 app.enableSandbox()
@@ -97,7 +98,8 @@ async function start() {
   installProtocols(ui, () => page)
   createWindow(runtime)
 }
-void start().catch(() => {
+void start().catch(error => {
+  if (error instanceof WindowsInspectionError) console.error(error.message)
   console.error('无法打开 Y信私有数据目录或窗口。')
   app.quit()
 })

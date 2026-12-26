@@ -67,3 +67,48 @@ jobs:
             dist/YChat-Install-x64.exe
             dist/YChat-Portable-x64.exe
             dist/win-SHA256SUMS
+
+  release:
+    needs: [mac, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: YChat-mac-arm64
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: YChat-win-x64
+          path: packages
+      - name: Verify both signed-off artifact sets
+        working-directory: packages
+        run: |
+          set -euo pipefail
+          sha256sum YChat-arm64.dmg | diff -u mac-SHA256SUMS -
+          sha256sum YChat-Install-x64.exe YChat-Portable-x64.exe | diff -u win-SHA256SUMS -
+      - name: Create or update the tag release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## 下载 YChat
+
+          - **Mac（Apple 芯片）**　下载 `YChat-arm64.dmg`，打开后将 YChat 拖到应用程序目录。此版本采用临时签名，未经 Apple 公证。
+          - **Windows x64**　下载 `YChat-Install-x64.exe` 安装，或选择免安装的 `YChat-Portable-x64.exe`。两者均未进行代码签名。
+          - **完整性校验**　按平台下载 `mac-SHA256SUMS` 或 `win-SHA256SUMS` 核对 SHA-256。
+          NOTES
+          files=(YChat-arm64.dmg YChat-Install-x64.exe YChat-Portable-x64.exe mac-SHA256SUMS win-SHA256SUMS)
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "YChat $TAG" --notes-file notes.md
+          fi

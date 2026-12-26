@@ -30,5 +30,5 @@ try {
   if (child.error) throw child.error
   if (child.status !== 0) throw new Error(`Electron probe failed (${child.signal ?? child.status})`)
 } finally {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 }

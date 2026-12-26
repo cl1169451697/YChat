@@ -43,12 +43,14 @@ async function launch(binary, name, legacy=false) {
   let port, failed=false, ws
   child.stderr.on('data',chunk => {
     const text=chunk.toString()
+    const diagnostic = /Windows inspection failed [^\r\n]*/.exec(text)
+    if (diagnostic) console.error(diagnostic[0])
     port ??= /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(text)?.[1]
     if (/Could not load|无法打开|Uncaught|UnhandledPromiseRejection|Unable to load preload/.test(text)) failed=true
   })
   try {
     let page
-    for (let i=0; i<300 && !page && child.exitCode===null; i++) {
+    for (let i=0; i<(mac ? 300 : 600) && !page && child.exitCode===null; i++) {
       await delay(150)
       if (!port) {
         try {
@@ -56,7 +58,11 @@ async function launch(binary, name, legacy=false) {
         } catch { /* the portable bootstrap may not forward stderr */ }
         if (!port) continue
       }
-      const targets=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()
+      // Portable unpacking and Chromium startup may overlap port discovery.
+      const response=await fetch('http://127.0.0.1:'+port+'/json/list',
+        { signal:AbortSignal.timeout(2000) }).catch(() => null)
+      if (!response?.ok) continue
+      const targets=await response.json()
       page=targets.find(t => t.type==='page' && t.url==='yxin-app://ui/index.html')
     }
     assert(page && !failed,'Packaged UI did not start')
@@ -107,7 +113,7 @@ async function launch(binary, name, legacy=false) {
     assert(!failed)
     console.log(name,'production URL, sandbox, preload, packaged platform and SQLite v4 WAL OK')
     ws.send(JSON.stringify({id:++id,method:'Page.close'}))
-    const outcome=await Promise.race([exit,delay(10000, null, {ref:false})])
+    const outcome=await Promise.race([exit,delay(mac ? 10000 : 30000, null, {ref:false})])
     assert.deepEqual(outcome,[0,null], 'Packaged process must exit cleanly')
     if (mac) {
       for (let i=0; i<50; i++) {
@@ -140,7 +146,12 @@ try {
     // Only install on an ephemeral hosted runner.
     if (process.env.GITHUB_ACTIONS==='true') {
       const dir=join(temp,'Installed')
-      execFileSync(resolve('dist/YChat-Install-x64.exe'),['/S','/D='+dir],{timeout:120000})
+      // NSIS parses /D= through the end of the raw command line, unquoted.
+      // Keep argv[0] quoted independently when the checkout contains spaces.
+      const installer=resolve('dist/YChat-Install-x64.exe')
+      execFileSync(installer,['/S','/D='+dir],{
+        timeout:120000, windowsVerbatimArguments:true, argv0:'"'+installer+'"',
+      })
       await launch(join(dir,'YChat.exe'),'NSIS')
     }
   }
