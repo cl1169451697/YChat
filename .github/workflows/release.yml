@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -34,9 +34,6 @@ jobs:
             dist/YChat-arm64.dmg
             dist/mac-SHA256SUMS
   windows:
-    # The complete suite (including sandbox-exec, Mach-O, Unix process groups
-    # and shebang fixtures) must also pass before shipping Windows artifacts.
-    needs: mac
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

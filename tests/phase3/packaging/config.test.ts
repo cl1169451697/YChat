@@ -38,13 +38,13 @@ it('signs only the local DMG and requires strict verification before checksummin
   const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts
   expect(scripts['build:mac']).toMatch(/electron-builder .* && node scripts\/packaging\/verify\.mjs mac$/)
 })
-it('restricts release writes to the tag job after both native workflows', () => {
+it('runs native builds in parallel and restricts release writes to the tag job after both pass', () => {
   const workflow=readFileSync('.github/workflows/release.yml','utf8')
-  expect(workflow).toContain('runs-on: macos-15')
-  expect(workflow).toContain('needs: mac')
   expect(workflow).toContain('tests/e2e/stage3.test.ts')
-  expect(workflow).toContain('windows-latest')
   const [builds,release] = workflow.replaceAll('\r','').split('\n  release:\n')
+  expect(builds).toMatch(/^  mac:\n    runs-on: macos-latest$/m)
+  expect(builds).toMatch(/^  windows:\n    runs-on: windows-latest$/m)
+  expect(builds).not.toMatch(/^\s*needs:/m)
   expect(builds).not.toMatch(/contents: write|gh release|--publish always/)
   expect(release).toContain('needs: [mac, windows]')
   expect(release).toContain("if: startsWith(github.ref, 'refs/tags/v')")
