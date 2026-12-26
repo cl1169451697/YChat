@@ -34,7 +34,7 @@ it('supplies chat_files to a bare v2 and keeps a configured Claude default intac
   db.exec(`INSERT INTO endpoints(id,provider,model,config_rev,rev,cli_path)
     VALUES('custom','claude-code','default',3,4,'/mock/claude')`)
   migrate(db)
-  expect(tableNames(db)).toHaveLength(36)
+  expect(tableNames(db)).toHaveLength(38)
   expect(db.prepare("SELECT id,config_rev,rev,cli_path FROM endpoints WHERE provider='claude-code'").all())
     .toEqual([{ id: 'custom', config_rev: 3, rev: 4, cli_path: '/mock/claude' }])
   expect(db.prepare("SELECT * FROM chat_files").all()).toEqual([])
@@ -67,7 +67,7 @@ it.each(["'another',3", "'another',2", "'ann',4"])('stops on ambiguous legacy an
   expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
 })
 
-it('rejects a fake private table, an incomplete v3 and a future database', () => {
+it('rejects a fake private table, an incomplete v4 and a future database', () => {
   const bad = database()
   bareV2(bad)
   bad.exec('CREATE TABLE chat_files(chat_id TEXT)')
@@ -76,9 +76,9 @@ it('rejects a fake private table, an incomplete v3 and a future database', () =>
   migrate(db)
   db.exec('DROP TRIGGER patch_guard')
   expect(() => migrate(db)).toThrow(/patch_guard/)
-  db.exec('PRAGMA user_version=4')
+  db.exec('PRAGMA user_version=5')
   expect(() => migrate(db)).toThrow(/Unsupported/)
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
 })
 
 it('enforces append-only announcement versions and only acknowledges the current revision', () => {

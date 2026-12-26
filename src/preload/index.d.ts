@@ -1,7 +1,7 @@
-import type { ApiV2 } from '@shared/contracts'
+import type { ApiV3 } from '@shared/contracts'
 
 declare global {
   interface Window {
-    readonly yxin: ApiV2
+    readonly yxin: ApiV3
   }
 }

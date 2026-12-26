@@ -1,3 +1,4 @@
+import { desktopPlatform, windowChrome, windowServices } from './window/chrome'
 import { join } from 'node:path'
 import { app, BrowserWindow, protocol, session } from 'electron'
 import { AVATAR_SCHEME } from '@shared/contracts'
@@ -32,8 +33,7 @@ function createWindow(host: AppRuntime): void {
     minWidth: 820,
     minHeight: 540,
     title: 'Y信',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 6, y: 12 },
+    ...windowChrome(process.platform),
     backgroundColor: '#FBFBFB',
     show: false,
     webPreferences: {
@@ -55,10 +55,13 @@ function createWindow(host: AppRuntime): void {
   let scope = host.window(port)
   page = { web: contents, url, resolveAvatar: id => scope.resolveAvatar(id),
     resolveAttachment: ticket => scope.resolveAttachment(ticket) }
-  registerIpc(contents, url, scope.api, () => {
+  const services = () => windowServices(scope.api, win, () => port.gesture(), {
+    platform: desktopPlatform(process.platform), version: app.getVersion(), packaged: app.isPackaged,
+  })
+  registerIpc(contents, url, services(), () => {
     scope.dispose()
     scope = host.window(port)
-    return scope.api
+    return services()
   })
   contents.once('destroyed', () => { scope.dispose(); page = undefined })
   win.once('ready-to-show', () => win.show())

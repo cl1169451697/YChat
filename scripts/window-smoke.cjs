@@ -69,7 +69,10 @@ async function exercise(phase) {
     notifications++
   }))
   const methods = Object.values(api).flatMap(value => typeof value === 'function' ? [value] : Object.values(value))
-  if (methods.length !== 30 || methods.some(method => typeof method !== 'function')) throw Error('preload surface')
+  if (methods.length !== 46 || methods.some(method => typeof method !== 'function')) throw Error('preload surface')
+  const meta = await read(api.app.info())
+  if (!meta.version || !['darwin', 'win32', 'linux'].includes(meta.platform) ||
+    typeof meta.packaged !== 'boolean' || typeof meta.isMaximized !== 'boolean') throw Error('app info')
   const before = await read(api.snapshot({}))
   const rejected = await api.announcement.read({ chatId: before.endpoints[0].id, path: 'forbidden' })
   if (rejected.ok || rejected.error.code !== 'INVALID') throw Error('unexpected announcement schema')
@@ -320,7 +323,7 @@ async function phaseTwo(web, phase) {
       conflictId: pair.conflict.conflictId, choice: 'keep' }, true)
     assert.equal((await invoke('contacts.readMemory', { contactId })).conflict, null)
   }
-  console.log('30 IPC, announcement, group files, PNG 200, forged/expired 404, trace/diff rejection, NOT_INSTALLED')
+  console.log('46 IPC, announcement, group files, PNG 200, forged/expired 404, trace/diff rejection, NOT_INSTALLED')
 }
 
 app.once('web-contents-created', (_, web) => {

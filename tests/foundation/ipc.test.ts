@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { expect, it, vi } from 'vitest'
 import {
-  ErrorCode, IPC, type Api, type Result, type RunEvent, type RunEventListener,
+  ErrorCode, IPC, SKIP_METADATA_MESSAGE, type Api, type Result, type RunEvent, type RunEventListener,
 } from '@shared/contracts'
 import { createApi } from '../../src/preload/api'
 import { createStubServices, failure, type MainServices } from '@main/ipc/services'
@@ -64,7 +64,7 @@ const conflict = { contactId: id, conflictId: other, expectedRev: 1 }
 const root = { ...chat, workspaceId: other, expectedBindingRev: 1 }
 const post = { ...chat, clientMsgId: other, expectedRev: 1, parts: [] }
 
-it('exposes exactly 30 methods, with structured failures for every unwired service', async () => {
+it('exposes exactly 46 methods, with structured failures for every unwired service', async () => {
   const { api, handlers, wire, invoke } = connect()
   const methods = [
     'contacts.apply', 'contacts.readMemory', 'contacts.writeMemory', 'avatar.presets', 'avatar.pick',
@@ -77,8 +77,14 @@ it('exposes exactly 30 methods, with structured failures for every unwired servi
     'diff.checkRollback', 'diff.rollback', 'workspace.inspectBlock', 'contacts.decideSuggestion',
     'contacts.resolveMemoryConflict',
   ]
-  expect(surface(api)).toEqual([...methods, ...additions].sort())
-  expect([...handlers.keys()].sort()).toEqual([...methods, ...additions, IPC.unsubscribe].sort())
+  const phase3 = [
+    'onboarding.read', 'onboarding.detectCli', 'onboarding.complete', 'endpoint.listApi',
+    'endpoint.apply', 'endpoint.testApi', 'endpoint.inspectDelete', 'endpoint.deleteApi',
+    'messages.listBefore', 'messages.loadAround', 'app.info', 'app.onMenuAction',
+    'window.minimize', 'window.toggleMaximize', 'window.close', 'window.onStateChanged',
+  ]
+  expect(surface(api)).toEqual([...methods, ...additions, ...phase3].sort())
+  expect([...handlers.keys()].sort()).toEqual([...methods, ...additions, ...phase3, IPC.unsubscribe].sort())
   const results = await Promise.all([
     api.contacts.apply({ op: 'delete', id, expectedRev: 1 }),
     api.contacts.readMemory({ contactId: id }),
@@ -113,6 +119,20 @@ it('exposes exactly 30 methods, with structured failures for every unwired servi
   ])
   expect(invoke.mock.calls.map(([channel]) => channel)).toEqual([...methods, ...additions])
   expect(next).toEqual(additions.map(() => failure(ErrorCode.INTERNAL, 'NOT_IMPLEMENTED')))
+  const v3 = await Promise.all([
+    api.onboarding.read(), api.onboarding.detectCli({}), api.onboarding.complete({ mode: 'skip' }),
+    api.endpoint.listApi(), api.endpoint.apply({ op: 'create', expectedRev: 0, value: {
+      apiPreset: 'ollama', access: 'loopback-none', apiProtocol: 'openai-compatible',
+      label: '本机', apiBase: 'http://127.0.0.1:11434/v1', model: 'mock', secret: { op: 'none' },
+    } }),
+    api.endpoint.testApi({ endpointId: id, configRev: 1 }), api.endpoint.inspectDelete({ endpointId: id }),
+    api.endpoint.deleteApi({ endpointId: id, reviewId: other, expectedRev: 1, disposition: 'archive' }),
+    api.messages.listBefore({ ...chat, beforeMsgSeq: 51 }), api.messages.loadAround({ ...chat, targetMsgSeq: 1 }),
+    api.app.info(), api.app.onMenuAction(vi.fn()), api.window.minimize(), api.window.toggleMaximize(),
+    api.window.close(), api.window.onStateChanged(vi.fn()),
+  ])
+  expect(invoke.mock.calls.map(([channel]) => channel)).toEqual([...methods, ...additions, ...phase3])
+  expect(v3).toEqual(phase3.map(() => failure(ErrorCode.INTERNAL, 'NOT_IMPLEMENTED')))
   expect(wire.eventNames()).toEqual([])
 })
 
@@ -302,4 +322,67 @@ it('binds new services to the current top frame and discards stale tickets on na
   lifetime.emit('did-start-navigation')
   expect(await pending).toEqual(unauthorized)
   expect(preview).toHaveBeenCalledOnce()
+})
+
+it('rejects native objects, guessed window targets and mixed API requests before dispatch', async () => {
+  const { invoke } = connect()
+  for (const channel of [IPC.window.minimize, IPC.window.toggleMaximize, IPC.window.close, IPC.app.info,
+    IPC.endpoint.listApi, IPC.onboarding.read]) expect(await invoke(channel, { windowId: 1 })).toEqual(invalid)
+  expect(await invoke(IPC.onboarding.detectCli, new Date())).toEqual(invalid)
+  expect(await invoke(IPC.endpoint.testApi, { endpointId: id, configRev: 1, prompt: 'test' })).toEqual(invalid)
+  expect(await invoke(IPC.endpoint.apply, { op: 'delete', id, expectedRev: 1 })).toEqual(invalid)
+})
+
+it('exposes only whitelisted menu actions and maximize events and revokes both on navigation', async () => {
+  const services = createStubServices()
+  const dispose = vi.fn()
+  services.app.onMenuAction = async listener => {
+    listener('open-services')
+    listener('unexpected' as never)
+    return { ok: true, data: dispose }
+  }
+  services.window.onStateChanged = async listener => {
+    listener({ isMaximized: true })
+    return { ok: true, data: dispose }
+  }
+  const { api, wire, lifetime } = connect(services)
+  const menu = vi.fn(), state = vi.fn()
+  const a = await api.app.onMenuAction(menu)
+  const b = await api.window.onStateChanged(state)
+  expect(menu.mock.calls).toEqual([['open-services']])
+  expect(state.mock.calls).toEqual([[{ isMaximized: true }]])
+  lifetime.emit('did-start-navigation')
+  expect(dispose).toHaveBeenCalledTimes(2)
+  if (!a.ok || !b.ok) throw Error()
+  a.data()
+  b.data()
+  expect(wire.eventNames()).toEqual([])
+  expect(dispose).toHaveBeenCalledTimes(2)
+})
+
+it('passes a skip hint and blocks credential-bearing results, even on failure', async () => {
+  const services = createStubServices()
+  const key = crypto.randomUUID()
+  const input = { op: 'create', expectedRev: 0, value: {
+    apiPreset: 'custom', apiProtocol: 'openai-compatible', access: 'https-key', label: '云端',
+    model: 'mock', apiBase: 'https://api.example.org/v1', secret: { op: 'replace', key },
+  } } as const
+  const view = {
+    id, provider: 'api', rev: 1, configRev: 1, model: 'mock', label: '云端', apiPreset: 'custom',
+    apiProtocol: 'openai-compatible', apiBase: input.value.apiBase, access: 'https-key', archivedAt: null,
+    billingKind: 'api_payg', secretPreview: '…1234', hasKey: true,
+    health: { endpointId: id, configRev: 1, state: 'untested', checkedAt: null, issue: null },
+  } as const
+  const { api } = connect(services)
+  const skipped = { status: 'skipped_unsupported', checkedAt: 1, message: SKIP_METADATA_MESSAGE } as const
+  services.endpoint.testApi = async () => ({ ok: true, data: skipped })
+  expect(await api.endpoint.testApi({ draft: input.value })).toEqual({ ok: true, data: skipped })
+  services.endpoint.apply = async () => ({ ok: true, data: { op: 'create', endpoint: view } })
+  expect(await api.endpoint.apply(input)).toEqual({ ok: true, data: { op: 'create', endpoint: view } })
+  for (const extra of [{ secret: key }, { credentialRef: id }, { label: key }, { secretPreview: '…too-long' as const }]) {
+    services.endpoint.apply = async () => ({ ok: true, data: { op: 'create', endpoint: { ...view, ...extra } } })
+    expect(await api.endpoint.apply(input)).toEqual(failure(ErrorCode.INTERNAL, '操作未完成。'))
+  }
+  services.endpoint.testApi = async () => failure(ErrorCode.AUTH_REQUIRED, key)
+  expect(JSON.stringify(await api.endpoint.testApi({ draft: input.value }))).not.toContain(key)
 })

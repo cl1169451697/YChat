@@ -1,5 +1,6 @@
+import { phase2Library, rejectInvalidSettings } from '../tests/foundation/phase2-fixture'
 import assert from 'node:assert/strict'
-import { readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { hasWalResetFix, openSqlite } from '../src/main/storage/sqlite-driver'
@@ -35,7 +36,7 @@ function verify(): void {
     check(db)
     const tables = tableNames(db).length
     const views = sql("SELECT count(*) FROM sqlite_schema WHERE type='view'")
-    assert.equal(tables, 46)
+    assert.equal(tables, 48)
     assert.equal(views, 5)
     assert.equal(sql("SELECT count(*) FROM avatar_assets WHERE kind='preset'"), 6)
     assert.equal(sql('PRAGMA journal_mode'), 'wal')
@@ -62,8 +63,43 @@ function verify(): void {
   console.log('PASS: v2 backup, all 33 old tables unchanged, v3 constraints, WAL, blocked lease and reopen')
 }
 
+function verifyPhase3(full: boolean) {
+  const dir = mkdtempSync(join(__dirname, 'phase3-'))
+  const path = join(dir, 'yxin.sqlite')
+  const db = openSqlite(path)
+  let fixture: ReturnType<typeof phase2Library>
+  let state
+  try {
+    fixture = phase2Library(db, full)
+    const walBytes = statSync(path + '-wal').size
+    assert(walBytes > 32)
+    assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
+    migrate(db)
+    fixture.check(db)
+    const backup = readdirSync(dir).find(name => name.startsWith('pre-phase3-'))
+    assert(backup)
+    const copy = openSqlite(join(dir, backup, 'yxin.sqlite'))
+    try { fixture.check(copy, 3) } finally { copy.close() }
+    rejectInvalidRows(db)
+    rejectInvalidSettings(db)
+    state = db.prepare('SELECT * FROM app_state').get()
+    console.log({ oldTables: fixture.oldTables, oldRows: fixture.oldRows, tables: tableNames(db).length,
+      views: 5, walBytes, foreignKeys: db.prepare('PRAGMA foreign_keys').get()?.foreign_keys })
+  } finally { db.close() }
+  const reopened = openSqlite(path)
+  try {
+    migrate(reopened)
+    fixture.check(reopened)
+    assert.deepEqual(reopened.prepare('SELECT * FROM app_state').get(), state)
+    assert.equal(readdirSync(dir).filter(name => name.startsWith('pre-phase3-')).length, 1)
+  } finally { reopened.close() }
+  console.log('PASS: v3 backup, all legacy definitions and rows, v4 constraints, WAL, blocked lease and reopen')
+}
+
 app.whenReady().then(() => {
   verify()
+  verifyPhase3(false)
+  verifyPhase3(true)
   app.exit(0)
 }).catch(error => {
   console.error(error)

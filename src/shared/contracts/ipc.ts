@@ -21,7 +21,10 @@ export enum ErrorCode {
   ASSET_REJECTED="ASSET_REJECTED", ASSET_LIMIT="ASSET_LIMIT", ATTACHMENT_UNSUPPORTED="ATTACHMENT_UNSUPPORTED",
   PATCH_INVALID="PATCH_INVALID", APPROVAL_EXPIRED="APPROVAL_EXPIRED", ROLLBACK_CONFLICT="ROLLBACK_CONFLICT",
   PUBLICATION_UNCERTAIN="PUBLICATION_UNCERTAIN", MEMORY_CONFLICT_STALE="MEMORY_CONFLICT_STALE",
-  PROBE_TIMEOUT="PROBE_TIMEOUT"
+  PROBE_TIMEOUT="PROBE_TIMEOUT",
+  AUTH_REQUIRED="AUTH_REQUIRED", NETWORK_ERROR="NETWORK_ERROR", RATE_LIMITED="RATE_LIMITED",
+  INVALID_URL="INVALID_URL", KEYCHAIN_UNAVAILABLE="KEYCHAIN_UNAVAILABLE", PROTOCOL_ERROR="PROTOCOL_ERROR",
+  MODEL_NOT_FOUND="MODEL_NOT_FOUND", QUOTA_EXHAUSTED="QUOTA_EXHAUSTED", ENDPOINT_IN_USE="ENDPOINT_IN_USE"
 }
 export type AddedErrorCode =
   | "ASSET_REJECTED" | "ASSET_LIMIT" | "ATTACHMENT_UNSUPPORTED"
@@ -156,7 +159,7 @@ export type IpcResult<T> = Result<T>
 export type YxinError = Failure['error']
 export type ContactChange = New<ContactInput & { initialMemory?: string }> | Edit<ContactInput>
 
-// The public API never accepts channel names. The final three are internal to the bridge.
+// The public API never accepts channel names. The final five are internal to the bridge.
 export const IPC = {
   contacts: {
     apply: 'contacts.apply',
@@ -169,7 +172,17 @@ export const IPC = {
   groups: { apply: 'groups.apply' },
   directory: { pick: 'directory.pick', reveal: 'directory.reveal' },
   conversation: { apply: 'conversation.apply' },
-  endpoint: { check: 'endpoint.check' },
+  onboarding: { read: 'onboarding.read', detectCli: 'onboarding.detectCli', complete: 'onboarding.complete' },
+  endpoint: {
+    check: 'endpoint.check', listApi: 'endpoint.listApi', apply: 'endpoint.apply', testApi: 'endpoint.testApi',
+    inspectDelete: 'endpoint.inspectDelete', deleteApi: 'endpoint.deleteApi',
+  },
+  messages: { listBefore: 'messages.listBefore', loadAround: 'messages.loadAround' },
+  app: { info: 'app.info', onMenuAction: 'app.onMenuAction' },
+  window: {
+    minimize: 'window.minimize', toggleMaximize: 'window.toggleMaximize',
+    close: 'window.close', onStateChanged: 'window.onStateChanged',
+  },
   message: { send: 'message.send' },
   run: { cancel: 'run.cancel', getTrace: 'run.getTrace', verifyStop: 'run.verifyStop' },
   announcement: { read: 'announcement.read', update: 'announcement.update' },
@@ -180,6 +193,8 @@ export const IPC = {
   snapshot: 'snapshot',
   subscribe: 'subscribe',
   subscribeChats: 'subscribeChats',
+  menuAction: 'yxin:menu-action',
+  windowState: 'yxin:window-state',
   unsubscribe: 'yxin:unsubscribe',
   runEvent: 'yxin:run-event',
   chatsChanged: 'yxin:chats-changed',

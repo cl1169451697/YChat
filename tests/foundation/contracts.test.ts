@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, expectTypeOf, it } from 'vitest'
 import {
-  ErrorCode, RUN_TRANSITIONS, type Api, type ApiV2, type ArchivedContactMin, type ChatSummary, type ContextPack,
+  ErrorCode, RUN_TRANSITIONS, type Api, type ApiV2, type ApiV3, type ArchivedContactMin, type ChatSummary, type ContextPack,
   type Engine, type EndpointHealth, type Failure, type Provider, type IpcResult, type RunEvent, type Snapshot, type WorkspaceView, type YxinError,
 } from '@shared/contracts'
 import { request } from '@main/ipc/requests'
@@ -28,7 +28,7 @@ it('preserves v1.1 declarations except explicitly extended unions and the full e
     }
   }
   expect(read('src/main/storage/schema/001_initial.sql')).toBe(spec.match(/```sql\n([\s\S]*?)```/)?.[1])
-  expect(Object.keys(ErrorCode)).toHaveLength(27)
+  expect(Object.keys(ErrorCode)).toHaveLength(36)
   // Check the five widened types against their v1 shapes, including the
   // original discriminants and optional fields on failures and chat events.
   expectTypeOf<Engine>().toEqualTypeOf<'codex' | 'antigravity' | 'claude-code'>()
@@ -59,7 +59,7 @@ it('requires reconciliation after an unverified stop and keeps final states irre
 })
 
 it('keeps private fields out of the projections and callbacks', () => {
-  expectTypeOf<Window['yxin']>().toEqualTypeOf<ApiV2>()
+  expectTypeOf<Window['yxin']>().toEqualTypeOf<ApiV3>()
   expectTypeOf<ApiV2>().toExtend<Api>()
   expectTypeOf<Api['snapshot']>().returns.resolves.toEqualTypeOf<IpcResult<Snapshot>>()
   expectTypeOf<Parameters<Api['subscribeChats']>[0]>().toEqualTypeOf<() => void>()

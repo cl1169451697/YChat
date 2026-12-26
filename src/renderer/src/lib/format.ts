@@ -205,6 +205,24 @@ export function formatErrorCode(code: ErrorCode, fallback?: string): string {
       return '部分文件改动待核实，已暂停写入。'
     case ErrorCode.MEMORY_CONFLICT_STALE:
       return '记忆版本已变化，请重新比对后再保存。'
+    case ErrorCode.AUTH_REQUIRED:
+      return '请核对密钥和服务访问权限。'
+    case ErrorCode.NETWORK_ERROR:
+      return '暂时无法连接到该服务，请检查网络。'
+    case ErrorCode.RATE_LIMITED:
+      return '请求过于频繁，请稍后重试。'
+    case ErrorCode.INVALID_URL:
+      return '接口地址不安全或格式不正确。'
+    case ErrorCode.KEYCHAIN_UNAVAILABLE:
+      return '系统密钥保护不可用，请检查系统设置。'
+    case ErrorCode.PROTOCOL_ERROR:
+      return '服务响应异常，请检查接口类型。'
+    case ErrorCode.MODEL_NOT_FOUND:
+      return '找不到该模型，请核对模型名称和权限。'
+    case ErrorCode.QUOTA_EXHAUSTED:
+      return '服务额度不足，请查看服务商用量。'
+    case ErrorCode.ENDPOINT_IN_USE:
+      return '服务正在使用中，请稍后再试。'
     case ErrorCode.PROBE_TIMEOUT:
       return '检测超时，请重试。'
     case ErrorCode.INTERNAL:

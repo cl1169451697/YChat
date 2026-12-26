@@ -6,6 +6,8 @@ export type SqlRow = Record<string, SqlValue>
 export interface SqlStatement {
   run(...args: SqlValue[]): { changes: number | bigint; lastInsertRowid: number | bigint }
   get(...args: SqlValue[]): SqlRow | undefined
+  setReadBigInts(enabled: boolean): void
+  iterate(...args: SqlValue[]): Iterable<SqlRow>
   all(...args: SqlValue[]): SqlRow[]
 }
 

@@ -25,7 +25,7 @@ it('keeps v2 payloads typed, scoped and free of deletion, approval and raw invoc
   expectTypeOf<NonNullable<SnapshotV2['timeline']>['messages'][number]>().not.toHaveProperty('p2')
   expectTypeOf<Extract<YxinError, { code: ErrorCode.ROLLBACK_CONFLICT }>>().toHaveProperty('driftedFiles')
   expect(Object.values(MEMORY_PHRASES).flat()).toHaveLength(8)
-  expect(Object.values(ErrorCode).slice(18)).toEqual([
+  expect(Object.values(ErrorCode).slice(18, 27)).toEqual([
     'ASSET_REJECTED', 'ASSET_LIMIT', 'ATTACHMENT_UNSUPPORTED', 'PATCH_INVALID', 'APPROVAL_EXPIRED',
     'ROLLBACK_CONFLICT', 'PUBLICATION_UNCERTAIN', 'MEMORY_CONFLICT_STALE', 'PROBE_TIMEOUT',
   ])

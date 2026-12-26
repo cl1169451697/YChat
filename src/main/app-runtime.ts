@@ -1,8 +1,9 @@
-import { ErrorCode, type AttachmentTicket, type Engine, type EndpointHealth, type Result } from '@shared/contracts'
+import { ErrorCode, type ApiV2, type AttachmentTicket, type Engine, type EndpointHealth, type Result } from '@shared/contracts'
 import { DriverError } from './drivers'
 import { LocalEngines, type EngineHost } from './drivers/local'
 import { request } from './ipc/requests'
-import { failure, type MainServices } from './ipc/services'
+import { extendServices } from './ipc/phase3'
+import { failure } from './ipc/services'
 import type { StopWindow } from './runner/review'
 import type { RollbackWindow } from './security'
 import type { Disclosure } from './attachments'
@@ -134,7 +135,7 @@ export class AppRuntime {
       },
     })
     const history = new Set<string>()
-    const api: MainServices = {
+    const api: ApiV2 = {
       ...win.api, directory: directories.directory,
       diff: engine.diff, workspace: engine.workspace,
       announcement: { ...win.api.announcement, update: guarded(win.api.announcement.update) },
@@ -186,7 +187,7 @@ export class AppRuntime {
       this.windows.delete(dispose)
     }
     this.windows.add(dispose)
-    return { api, dispose,
+    return { api: extendServices(api, this.data.store), dispose,
       resolveAttachment: (ticket: AttachmentTicket) => live() ? win.resolveAttachment(ticket) : null,
       resolveAvatar: (id: string) => live() ? win.avatars.resolve(id, history.has(id)) : null }
   }

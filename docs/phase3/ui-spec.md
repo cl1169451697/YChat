@@ -2,7 +2,20 @@
 
 > **文档状态**：Phase 3 规格定型版（供研发实现、架构契约对齐与视觉盲审直接验收）
 > **基线继承**：完整继承 [Phase 0 桌面界面规格](../phase0/ui-spec.md) 与 [样式变量](../../src/renderer/src/styles/tokens.css) 的 9.6/10 macOS 微信 4.0 浅色视觉体系，以及既有 12 条防“Orca 化”视觉红线。
-> **Phase 3 核心目标**：让普通用户双击 `.dmg` 安装后，**30 秒内**无门槛完成引擎检测或 API Key 添加，并在熟悉的微信三栏界面中与多个 AI 好友建群协作——**把「首次开箱检测」与「配置 API 模型」做得像微信扫码登录与「添加朋友」一样极简自然，绝不出现极客风表单墙或参数大杂烩**。
+
+## Stage 1 最终修订
+
+- 暂缓 Gemini CLI，仅检测 Codex、Antigravity、Claude Code。单屏开箱、七预设添加 API 好友、紧凑服务浮层及 500+ 长会话分页为首批范围。SiliconFlow 走自定义 OpenAI 兼容，Google Gemini 原生走自定义 Gemini，卡片默认兼容协议。
+- `endpoint.testApi` 仅做免费元数据 GET（模型列表或 Ollama `/api/tags`）。404、405 或明确不支持返回 `skipped_unsupported`。提示已跳过、可直接保存，绝不回退到测试对话或自动消耗额度。
+- 用 electron-builder 构建 macOS arm64 临时签名 .app / .dmg（预留正式签名与公证）和 Windows x64 NSIS .exe / Portable，GitHub Actions 在 `macos-14`、`windows-latest` 分别验证。运行时支持 Keychain / DPAPI，Windows CLI 发现、物理锁、进程树终止和原子文件操作见 [架构 §5](architecture-and-contracts.md)。
+
+### 窗口栏与预览
+
+由 `app.info()` 判断平台。darwin 沿用 64px 导航栏、hiddenInset 和交通灯 (6,12)，不叠自绘按钮。win32 无框，开箱、主界面、弹层均保留微信 4.0 风格右上角窗口栏。顶边空白可拖拽，最小化、最大化或还原、关闭依次各占 40×32px，细线图标居中。普通按钮悬停浅灰，关闭悬停红底白叉。按钮与输入、菜单均设 no-drag，有焦点轮廓、中文辅助名称和键盘操作。给标题和会话操作预留右侧 120px，不能遮挡回底胶囊。
+
+仅点击时调用 `window.minimize()`、`window.toggleMaximize()`、`window.close()`，从 `window.onStateChanged` 同步贴边、双击等系统操作后的最大化状态。订阅成功后再读一次 info，卸载时注销。禁止传窗口 ID。Linux 用原生框。MockYxinClient 在 `?mock=1` 预览 darwin，`?mock=1&platform=win32` 预览 Windows，模拟窗口动作不触及宿主。
+
+> **Phase 3 核心目标**：让普通用户安装或打开免安装版后，**30 秒内**无门槛完成引擎检测或 API Key 添加，并在熟悉的微信三栏界面中与多个 AI 好友建群协作——**把「首次开箱检测」与「配置 API 模型」做得像微信扫码登录与「添加朋友」一样极简自然，绝不出现极客风表单墙或参数大杂烩**。
 
 ---
 
@@ -55,9 +68,9 @@
 
 | 服务类型 | 分组标题 | 紧凑微标 | 状态说明文案 |
 | --- | --- | --- | --- |
-| 本机工具（Codex / Antigravity / Claude Code / Gemini CLI） | 本机工具（随本机账号） | `本机` | `已连接本机账号，用量和费用以服务方显示为准。` |
+| 本机工具（Codex / Antigravity / Claude Code） | 本机工具（随本机账号） | `本机` | `已连接本机账号，用量和费用以服务方显示为准。` |
 | 云端 API 服务（OpenAI / DeepSeek / Anthropic / Gemini / OpenRouter / 自定义） | API 服务（按量计费） | `API · 按量` | `通过 API Key 调用（按量计费），费用以服务商账单为准。` |
-| 本地模型接口（本地 Ollama / 本机 loopback 免密钥端点） | API 服务（按量计费） | `本地模型` | `连接本机运行的模型服务，无需 API Key。` |
+| 本地模型接口（本地 Ollama / 本机 loopback 免密钥端点） | 本地模型 | `本地模型` | `连接本机运行的模型服务，无需 API Key。` |
 
 ---
 
@@ -67,7 +80,7 @@
 
 | 用户场景 | 判定条件（详见 P3-C1） | 启动行为 |
 | --- | --- | --- |
-| **全新安装用户** | `onboarding.required === true`（`contacts.length === 0 && chats.length === 0` 且未完成/跳过引导） | 在窗口内展示单屏居中微信风开箱白卡 |
+| **全新安装用户** | `onboarding.required === true`（由主进程确认无任何联系人含归档、无会话且未完成引导） | 在窗口内展示单屏居中微信风开箱白卡 |
 | **老用户升级 / 已完成引导** | `onboarding.required === false`（已有任意联系人/会话，或曾完成/跳过引导） | 直接进入三栏微信主界面，**零弹窗、零遮罩、零打扰** |
 
 ### 1.2 视觉结构与尺寸规范
@@ -88,7 +101,6 @@
 |                 |  | Codex              ● 已就绪  |  |                 |
 |                 |  | Antigravity        ● 需先登录|  |                 |
 |                 |  | Claude Code        ● 未安装  |  |                 |
-|                 |  | Gemini CLI (可选)  ● 未安装  |  |                 |
 |                 |  +------------------------------+  |                 |
 |                 |  检测仅检查本机安装与登录，不发消息 |                 |
 |                 |                                    |                 |
@@ -110,7 +122,7 @@
 
 ### 1.3 本机 AI 引擎状态检测卡片
 
-- **静默自动探测**：进入开箱页立即自动探测本机 4 项引擎（`Codex`、`Antigravity`、`Claude Code`、`Gemini CLI`），严格只做本地只读检查，不发消息、不扣费；支持点击右上角微信绿文字按钮「重新检测」（探测中置灰显示「检测中…」）。
+- **静默自动探测**：进入开箱页由主进程自动探测本机 3 项引擎（`Codex`、`Antigravity`、`Claude Code`），严格只做本地只读检查，不发消息、不扣费；支持点击右上角微信绿文字按钮「重新检测」（探测中置灰显示「检测中…」）。
 - **4 行紧凑状态列表**（外框 `1px solid #EFEFEF`，圆角 `8px`，背景 `#FAFAFB`，行间 `1px solid #EFEFEF` 分隔，单行默认高 `44px`，左右内边距 `14px`）：
 
 | 状态值 | 胶囊外观 | 展示文案 | 交互细节 |
@@ -127,7 +139,7 @@
 
 - **默认示例好友选项**（仅当至少 1 个本机引擎「已就绪」时显示）：
   - 单行轻量复选框（默认勾选）：`自动创建两位示例好友（开发、审查），马上体验群聊`；
-  - 勾选并点击「开始使用」后，由主进程基于首个就绪引擎自动创建「开发」「审查」两位带清晰人设的 AI 联系人（归入默认未分组或示例分组，遵循 P3-C1），直接落入微信三栏主界面；
+  - 勾选并点击「开始使用」后，由主进程基于首个就绪引擎自动创建「开发」「审查」两位带清晰人设的 AI 联系人（归入默认未分组，遵循 P3-C1），直接落入微信三栏主界面；
   - 取消勾选并点击「开始使用」，直接进入干净的微信三栏空态界面（`EmptyWorkspaceView`）。
 - **双行动按钮**（纵向叠放或等宽双列，推荐纵向双全宽按钮，间距 `10px`，高度 `38px`，圆角 `6px`，视觉重心极简聚焦，最贴近微信登录卡）：
   1. **主按钮（微信绿 `#07C160`，hover `#06AD56`，纯白字 `13.5px` Medium）**：
@@ -166,22 +178,22 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `OpenAI` | GPT 系列 | `https://api.openai.com/v1` | OpenAI 兼容 | 需要 | `gpt-4o`、`gpt-4o-mini`、`o3-mini` |
 | 2 | `DeepSeek` | 深度求索 | `https://api.deepseek.com/v1` | OpenAI 兼容 | 需要 | `deepseek-chat`、`deepseek-reasoner` |
-| 3 | `Anthropic` | Claude | `https://api.anthropic.com` | Anthropic | 需要 | `claude-sonnet-4-5`、`claude-haiku-4-5` |
+| 3 | `Anthropic` | Claude | `https://api.anthropic.com/v1` | Anthropic | 需要 | `claude-sonnet-4-5`、`claude-haiku-4-5` |
 | 4 | `Google Gemini` | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | OpenAI 兼容 | 需要 | `gemini-2.5-pro`、`gemini-2.5-flash` |
 | 5 | `OpenRouter` | 多模型聚合 | `https://openrouter.ai/api/v1` | OpenAI 兼容 | 需要 | 手填示例 `anthropic/claude-sonnet-4` |
 | 6 | `本地 Ollama` | 免 Key | `http://127.0.0.1:11434/v1` | OpenAI 兼容 | **免密钥** | `qwen2.5-coder:7b`、`llama3.2`、`deepseek-r1:8b` |
-| 7 | `自定义接口` | 兼容地址 | （留空待填） | 可选 OpenAI 兼容 / Anthropic | 视接口而定（可选） | 手填任意模型 ID |
+| 7 | `自定义接口` | 兼容地址 | （留空待填） | 可选 OpenAI 兼容 / Anthropic / Gemini | 仅本机回环可免密 | 手填任意模型 ID |
 
 - **地址字段智能收敛（核心减法）**：
   - 选中前 5 个云端官方预设时，默认已填好标准接口地址，页面仅以一行轻灰摘要呈现：`接口地址：https://api.deepseek.com/v1` + 右侧浅灰小字链接 `修改地址`（点击后展开单行输入框，供使用代理/中转网关的进阶用户调整）。
-  - 选中 `本地 Ollama` 或 `自定义接口` 时，接口地址输入框默认展开，方便修改端口或粘贴中转地址；仅选中 `自定义接口` 时展示一行极简协议单选（`OpenAI 兼容接口（常见）` / `Anthropic 接口`）。
+  - 选中 `本地 Ollama` 或 `自定义接口` 时，接口地址输入框默认展开，方便修改端口或粘贴中转地址；仅选中 `自定义接口` 时展示一行极简协议单选（`OpenAI 兼容接口（常见）` / `Anthropic 接口` / `Gemini 原生接口`）。修改云端地址即切换自定义，清空新填密钥。
 
 #### 步骤区 B：极简必填项（普通人仅需填 1~2 栏）
 
 1. **API Key**（选择 `本地 Ollama` 时自动隐藏，替换为一行浅绿/浅灰提示条：`本地 Ollama 运行在您的电脑上，无需填写 API Key。`）：
    - **新建态**：默认 `type="password"` 密文输入框，占位符如 `粘贴以 sk- 开头的 API Key`；右侧提供轻量眼睛图标，仅允许在**本次保存前**临时查看核对刚刚粘贴的文本，关闭弹窗或保存后立即销毁前端状态。
-   - **编辑态（绝不回显明文）**：默认展示主进程返回的脱敏占位提示 `当前已保存密钥：sk-••••a1b2（留空表示不修改）`，输入框初始为空；输入新密钥提交时由主进程原子替换钥匙串凭证，**后端与前端均永不回显完整明文**。
-   - **安全安心提示**：输入框正下方常驻 `11.5px` `#8C8C8C` 提示（配极简小锁图标）：`密钥加密保存在 macOS 系统钥匙串中，不会明文存储。`
+   - **编辑态（绝不回显明文）**：默认展示主进程返回的脱敏占位提示 `当前已保存密钥：…a1b2（留空表示不修改）`，输入框初始为空；输入新密钥提交时由主进程原子切换加密凭证引用，**后端与前端均永不回显完整明文**。
+   - **安全安心提示**：输入框正下方常驻 `11.5px` `#8C8C8C` 提示（配极简小锁图标）：`密钥由操作系统保护，加密保存在本机，不会明文存储。`
 
 2. **模型名称**：
    - 单行文本输入框（必填），占位符随所选预设动态提示（如 `输入模型名，例如 deepseek-chat`）。
@@ -196,12 +208,13 @@
 
 - **底部操作栏**：左侧独立按钮 `测试连接`（浅灰边框白底 `#FFFFFF`，`1px solid #DCDCDD`，高 `32px`）；右侧 `取消`（`#EFEFEF`）与主按钮 `保存服务`（微信绿 `#07C160`）。
 - **交互约束**：
-  - 按钮旁/悬浮提示明确告知：`仅做连通性校验，不发送聊天记录`。
+  - 按钮旁/悬浮提示明确告知：`只读取服务信息，不发送消息或调用模型`。
   - 点击「测试连接」后进入加载态 `测试中…`，禁用重复点击；校验结果以单行轻量内联横条显示在按钮区上方（**绝不显示原始 HTTP 状态码堆栈、JSON 响应体或英文报错**）：
 
 | 测试结果场景 | 状态条样式 | 展示中文文案 |
 | --- | --- | --- |
-| 连接成功 | `#EDF9F2` / `#06994C` | `✓ 连接成功（响应 380ms），可以正常使用` |
+| 连接成功 | `#EDF9F2` / `#06994C` | `✓ 连接成功（响应 380ms），模型调用权限待确认` |
+| 不支持检测 | 浅灰，不标绿 | `该服务不支持免费连接测试，已跳过，可直接保存。` |
 | 密钥无效 / 未授权 | `#FFF1F0` / `#D93025` | `API Key 无效或已过期，请核对后重新粘贴` |
 | 模型不存在 / 无权限 | `#FFF1F0` / `#D93025` | `该服务未找到模型「xxx」或当前账号无调用权限，请检查模型名` |
 | 地址不可达 / 超时 | `#FFF7E6` / `#B26A00` | `暂时无法连接到该地址，请检查网络，或确认本地服务已启动` |
@@ -223,11 +236,11 @@
 
 ### 2.4 清晰的计费来源区分（全链路防混淆规范）
 
-为让用户随时分清每个联系人走的是**本机登录工具**还是**按量计费 API Key**（以及免计费的**本地 Ollama**），在 4 个核心界面触点执行统一、克制的视觉区分：
+为让用户随时分清每个联系人走的是**本机登录工具**还是**按量计费 API Key**（以及免密钥的**本地 Ollama**），在 4 个核心界面触点执行统一、克制的视觉区分：
 
 | 界面触点 | 本机工具（如 Codex） | 云端 API 服务（如 DeepSeek） | 本地模型接口（如 Ollama） |
 | --- | --- | --- | --- |
-| **1. 左上角「服务与模型」浮层** | 归入「本机工具（随本机账号）」分区 | 归入「API 服务（按量计费）」分区，卡片带 `API · 按量` 浅琥珀微标与脱敏尾号 `sk-••••a1b2` | 归入「API 服务」分区，卡片带 `本地模型` 浅灰微标与 `免密钥` |
+| **1. 左上角「服务与模型」浮层** | 归入「本机工具（随本机账号）」分区 | 归入「API 服务（按量计费）」分区，卡片带 `API · 按量` 浅琥珀微标与脱敏尾号 `…a1b2` | 归入「本地模型」分区，卡片带 `本地模型` 浅灰微标与 `免密钥` |
 | **2. 新建/克隆联系人「底层服务」选择器** | `<optgroup label="本机工具（随本机账号）">` 下展示 `Codex（本机）` | `<optgroup label="API 服务（按量计费）">` 下展示 `DeepSeek · deepseek-chat（API 按量）` | 同组或标注 `本地 Ollama · qwen2.5-coder（本地）` |
 | **3. 联系人名片页（`ContactDetailCard`）** | `服务：Codex · 本机账号（已就绪）` | `服务：DeepSeek · deepseek-chat · ` + `API 按量` 微标 + `（已就绪）` | `服务：本地 Ollama · qwen2.5-coder · 本地模型（已就绪）` |
 | **4. 群聊 `@` 候选浮层与重名副标** | `@` 候选右侧：`研发组 · Codex`；重名气泡副标：`· 研发组 Codex` | `@` 候选右侧：`评审组 · DeepSeek (API)`；重名气泡副标：`· 评审组 DeepSeek (API)` | `@` 候选右侧：`研发组 · Ollama (本地)`；重名气泡副标：`· 研发组 Ollama` |
@@ -244,36 +257,36 @@
 
 保持浮层锚定于导航栏右侧 `left: 64px; top: 52px`，宽度 `320px`，最大高度 `calc(100vh - 76px)`，内部分区滚动。
 
-- **顶栏**：主标题更新为 `服务与模型`，副标 `检测不会发送聊天消息`，右侧 `全部检测`。
+- **顶栏**：主标题更新为 `服务与模型`，副标 `检测不会发送聊天消息`，右侧 `检测全部本机工具`，API 仅逐项点测。
 - **移除旧占位区**：正式移除 Phase 2 遗留的「更多服务（即将支持）：Gemini CLI / 标准 API 暂未开放」占位区块。
 - **分区一：本机工具（随本机账号）**——采用**紧凑摘要行**设计防止浮层拉长：
-  - 每个本机引擎（`Codex`、`Antigravity`、`Claude Code`、`Gemini CLI`）默认呈现为紧凑单行卡片（高 `40px`，圆角 `8px`，`#FAFAFB` 底，`1px solid #EFEFEF`）：左侧引擎名 + 右侧状态胶囊（`已就绪` / `需登录` / `未安装` / `检测中…`）。
+  - 每个本机引擎（`Codex`、`Antigravity`、`Claude Code`）默认呈现为紧凑单行卡片（高 `40px`，圆角 `8px`，`#FAFAFB` 底，`1px solid #EFEFEF`）：左侧引擎名 + 右侧状态胶囊（`已就绪` / `需登录` / `未安装` / `检测中…`）。
   - **按需展开**：
     - `已就绪` 项默认仅占 1 行，右侧悬停显示极轻「重测」图标/文字；
     - `需登录`、`需更新`、`检测超时` 或用户点击任意行时，行内平滑展开 2 行人话说明 + 对应行动按钮（`重新检测` / `安装指引`）。
-- **分区二：API 服务（按量计费 / 本地模型）**：
+- **分区二和三分别展示 API 服务（按量计费）与本地模型**：
   - 分区头左侧标题 `API 服务`，右侧微信绿文字操作 `+ 添加 API`；
   - 空态时仅展示一张 `56px` 轻量虚线白卡：`还没有添加 API 服务` + 右侧 `去添加 >`；
   - 每个已添加 API 服务展示为紧凑两行卡片（高约 `62px`，圆角 `8px`，`#FAFAFB` 底，`1px solid #EFEFEF`）：
-    - **第 1 行**：服务显示名（`13px` Medium `#191919`，截断）+ 计费轻微标（`API · 按量` 或 `本地模型`）+ 右侧状态胶囊（`已就绪` / `未测试` / `连接异常`）；
-    - **第 2 行**：左侧 `modelName · sk-••••a1b2`（Ollama 显示 `modelName · 免密钥`，`11.5px` `#7A7A7D`，`font-mono`）；右侧三个轻量文字操作：`测试`、`编辑`、`删除`（删除悬浮变为 `#D93025`）。
+    - **第 1 行**：服务显示名（`13px` Medium `#191919`，截断）+ 计费轻微标（`API · 按量` 或 `本地模型`）+ 右侧状态胶囊（`已就绪` / `未测试` / `连接成功` / `已跳过` / `连接异常`）；
+    - **第 2 行**：左侧 `modelName · …a1b2`（Ollama 显示 `modelName · 免密钥`，`11.5px` `#7A7A7D`，`font-mono`）；右侧三个轻量文字操作：`测试`、`编辑`、`删除`（删除悬浮变为 `#D93025`）。
 - **导航栏左上角头像状态点防骚扰规则**：
   - 当且仅当「所有服务均未就绪（0 个可用）」或「用户已显式添加的 API 服务 / 已登录过的本机工具出现异常」时，头像右下角才显示 `9px` 琥珀圆点 `#E69B00`；
-  - 只要至少存在 1 个就绪服务（无论是本机工具还是 API 服务），未安装的本机 CLI（如 `Claude Code`、`Gemini CLI`）**绝不**触发头像黄点，也不在聊天时间线顶部弹未就绪横幅，保证纯 API 用户的界面完全清爽。
+  - 只要至少存在 1 个就绪服务（无论是本机工具还是 API 服务），未安装的本机 CLI（如 `Claude Code`）**绝不**触发头像黄点，也不在聊天时间线顶部弹未就绪横幅，保证纯 API 用户的界面完全清爽。
 
 ### 3.2 删除 API 服务前的受影响联系人保护流
 
 点击任意 API 服务的「删除」后，先调用受影响联系人检查接口（P3-C4），再弹出微信风 `380px` 居中确认弹窗：
 
-1. **无关联活跃联系人（`affectedCount === 0`）**：
+1. **无任何关联（`disposition === "delete"`）**：
    - 标题：`删除 API 服务“DeepSeek”`
-   - 正文：`删除后将同时从 macOS 系统钥匙串中清除对应密钥，确定删除吗？`
+   - 正文：`删除后将同时清理本机加密凭证，确定删除吗？`
    - 按钮：`取消` / `确认删除`（红 `#FA5151`）。
-2. **存在关联活跃联系人（`affectedCount >= 1`）**：
+2. **存在关联（`disposition === "archive"`，即便活跃人数为零也保留历史）**：
    - 标题：`删除 API 服务“DeepSeek”？`
    - 正文（浅琥珀提示块 `#FFF7E6` / `#FFD591`）：
-     - 展示受影响联系人名单（最多列出前 5 位昵称，超出显示 `等 N 位联系人`）：`「老张、小林、产品评审」等 3 位联系人正在使用此服务。`
-     - 说明后果：`删除服务并清除钥匙串密钥后，这些联系人的历史聊天记录与独立记忆仍完整保留，但在名片中更换新服务前将暂时无法回复。`
+     - 活跃人数为零时说明保留历史关联，否则展示受影响联系人名单（最多列出前 5 位昵称，超出显示 `等 N 位联系人`）：`「老张、小林、产品评审」等 3 位联系人正在使用此服务。`
+     - 说明后果：`停用服务并清理本机加密凭证后，这些联系人的历史聊天记录与独立记忆仍完整保留，但在名片中更换新服务前将暂时无法回复。`
    - 行动按钮：
      - 左侧轻文字链接（若存在其他可用服务）：`去通讯录更换服务`（关闭弹窗并跳转通讯录）；
      - 右侧：`取消` / `仍要删除`（红 `#FA5151`）。
@@ -333,7 +346,7 @@
 - **「关于 Y信（YChat）」弹窗**（宽 `340px`，居中纯白圆角 `12px`，由 macOS 菜单「关于 Y信」或左下角 `≡ → 关于 Y信` 打开）：
   - `48×48px` 应用图标 + 主标题 `Y信（YChat）` + 动态版本胶囊（读取主进程 `app.getVersion()`，如 `v0.2.0`，禁止硬编码）；
   - 定位标语：`只要会用微信，就会用多模型协作。`
-  - 隐私声明：`聊天记录与角色记忆保存在本机；API 密钥加密保存在 macOS 系统钥匙串中。`
+  - 隐私声明：`聊天记录与角色记忆保存在本机；API 密钥由操作系统保护，加密保存在本机。`
   - 快捷键卡片（`#F7F7F8` 圆角 `8px`）：`Enter 发送 · Shift+Enter 换行 · @ 群内点名 · ⌘F 搜索 · ⌘, 服务与模型`；
   - 开源与致谢（`11.5px` `#8C8C8C`）：
     - `开源协议：MIT License · 独立开源项目，与微信及各模型服务商无隶属关系`
@@ -368,7 +381,7 @@
     - 严禁使用全屏炫光渐变、营销轮播图或强制多步注册表单；
     - 老用户升级（已有联系人或会话）启动必须直接进入主界面，绝不重复弹出开箱页。
 14. **红线 14（密钥零明文回显与计费来源防混淆）**：
-    - 界面任何位置（编辑弹窗、服务浮层、Toast、错误横幅、复制文本）**严禁**回显已保存的完整明文 API Key，仅允许展示主进程返回的脱敏尾号（如 `sk-••••a1b2`）；
+    - 界面任何位置（编辑弹窗、服务浮层、Toast、错误横幅、复制文本）**严禁**回显已保存的完整明文 API Key，仅允许展示主进程返回的脱敏尾号（如 `…a1b2`）；
     - 服务浮层、建人选底座、联系人名片、重名 `@` 副标必须温和清晰地区分「本机工具（随本机账号）」「API 服务（按量计费）」与「本地模型」，防止用户误用付费接口产生意外账单。
 15. **红线 15（零极客调参表单墙）**：
     - API 模型配置表单**严禁**堆砌 `temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`max_tokens`、`seed`、`custom headers JSON`、`timeout` 等极客采样滑块与调试参数；
@@ -379,28 +392,29 @@
 
 ## 6. 前后端接口对齐清单（P3-C1 ~ P3-C6）
 
-以下为 Phase 3 UI 依赖的新增/扩展 IPC 与投影字段需求，供与架构契约（`phase3-arch-contracts`）逐项核对锁定。所有方法延续既有 `Result<T>` 包装、`Rev` 乐观锁与 `ErrorCode` 规范。
+以下为 Phase 3 UI 依赖的新增/扩展 IPC 与投影字段需求，以 [共享定义](../../src/shared/contracts/phase3.ts) 为准。所有方法延续既有 `Result<T>` 包装、`Rev` 乐观锁与 `ErrorCode` 规范。
 
 | 编号 | 模块 | 前端所需 IPC / 投影扩展 | 核心输入与返回要点 | UI 对齐约束 |
 | --- | --- | --- | --- | --- |
-| **P3-C1** | 首次开箱引导状态与示例初始化 | `snapshot({})` 新增 `onboarding` 字段；新增 `onboarding.complete` | 读：`onboarding: { required: boolean; completedAt: Ms \| null }`（有历史联系人/会话时后端强制为 `required: false`）。<br>写：`onboarding.complete({ mode: 'enter' \| 'enter_with_samples' \| 'skip' })` → `{ completed: true; createdContactIds?: Id[] }`。 | 保证老用户升级零打扰；`enter_with_samples` 幂等，仅在无联系人时基于首个就绪引擎创建默认「开发」「审查」两位示例好友。 |
-| **P3-C2** | API 端点 CRUD 与脱敏预览 | `EndpointView` 扩展；新增 `endpoint.apply`（沿用 `New / Edit / Remove` + `expectedRev`） | 投影扩展：`label: string`、`billingKind: 'local_cli' \| 'api_metered' \| 'local_api'`、`apiPreset?: ApiPreset`、`apiProtocol?: 'openai-compatible' \| 'anthropic'`、`apiBase?: string`、`keyPreview?: string \| null`、`hasKey?: boolean`。<br>写入：`create` / `update` 接收可选 `apiKey`（编辑留空表示沿用钥匙串现存密钥），`delete` 同步清除钥匙串凭证。 | **安全红线**：IPC 读通道永远不返回明文 `apiKey`，仅返回 `keyPreview`（如 `sk-••••a1b2`）与 `hasKey`。 |
-| **P3-C3** | API 连通性校验 | 新增 `endpoint.testApi` | 输入：支持未保存草稿 `{ draft: ApiDraft; existingEndpointId?: Id }` 或已保存端点 `{ endpointId: Id; configRev: Rev }`。<br>返回：`{ reachable: true; latencyMs: number; checkedAt: Ms }`；失败返回结构化 `ErrorCode`（建议增补 `API_AUTH_FAILED`、`API_MODEL_NOT_FOUND`、`API_RATE_LIMITED`、`API_UNREACHABLE`、`API_UNSAFE_URL`、`KEYCHAIN_UNAVAILABLE`）。 | 仅做最小连通性探测，不写入聊天记录；前端映射为简洁中文状态条，绝不展示原始 HTTP/JSON 栈。 |
-| **P3-C4** | 删除 API 端点前受影响联系人评估 | 新增 `endpoint.inspectDelete`；`ContactView` 扩展失效态 | 输入：`{ endpointId: Id }`。<br>返回：`{ endpointId: Id; affectedCount: number; affectedContacts: { id: Id; displayName: string; avatarAssetId: Id \| null }[]; hasAlternativeReadyEndpoint: boolean }`。<br>删除后：`ContactView` 增加 `endpointRemoved?: boolean`（或由端点集合缺席可稳定推导）。 | 删除服务绝不静默删联系人，绝不删聊天记录与 `memory.md`；弹窗展示受影响名单并支持跳转通讯录迁移。 |
-| **P3-C5** | 服务分组展示、可选引擎告警豁免与原生菜单桥接 | `Provider` 正式启用 `'gemini-cli'` 与 `'api'`；新增 `app.getMeta` 与原生菜单事件 `onMenuAction` | `EndpointView` 增加 `optional?: boolean` 或按 `billingKind` 分组；`app.getMeta()` → `{ version: string; platform: string; arch: string }`；菜单回调事件：`open-services \| open-add-api \| open-about \| recheck-services`。 | 任意 1 个服务（本机或 API）就绪时，未安装的本机工具不触发头像黄点与时间线未就绪横幅；关于弹窗动态读取真实版本号。 |
-| **P3-C6** | 长会话历史游标分页与跨页引用定位 | `snapshot({ chatId, limit? })` 分页字段；新增 `message.listBefore` 与 `message.loadAround` | `timeline` 新增：`hasMoreBefore: boolean`、`oldestLoadedMsgSeq: number \| null`（默认首屏返回最新 `50` 条）。<br>`message.listBefore({ chatId, beforeMsgSeq, limit? })` → 同结构增量历史页（含对应 `dispatches`、`runs`、`hasMoreBefore`）。<br>`message.loadAround({ chatId, targetMsgSeq, radius? })` → 跨页引用跳转返回目标消息附近片段（含 `hasMoreAfter: boolean`）。 | 支持 500+ 条长会话首屏秒开、向上增量加载不跳屏、远端引用点击精准定位高亮，且与右上角「回到底部 / N 条新消息」胶囊无缝联动。 |
+| **P3-C1** | 开箱 | `onboarding.read()`、`detectCli({})` 和 `complete({mode})` | snapshot 同步投影 onboarding，目录失效通知刷新。 | enter、enter_with_samples、skip 均幂等，旧用户免引导。 |
+| **P3-C2** | API 服务 | `endpoint.listApi()`、`endpoint.apply` | 创建或更新，用 expectedRev 和单向 secret（replace、keep、none）。 | 已保存项只读 secretPreview，改地址或协议须重填。 |
+| **P3-C3** | 测试 | `endpoint.testApi` | 已存 endpointId + configRev，或新建 draft，或编辑 draft + existingEndpointId + configRev。 | metadata_ok 仅证明元数据可读。skipped_unsupported 直接提示保存。 |
+| **P3-C4** | 删除 | `endpoint.inspectDelete({endpointId})`、`endpoint.deleteApi({endpointId,expectedRev,reviewId,disposition})` | 返回 rev、60 秒票据、影响人数和前五名。 | 关联时仅归档，名片显示 endpointRemoved，绝不删人或历史。 |
+| **P3-C5** | 分组与窗口 | `app.info()`、`app.onMenuAction`、窗口栏见顶部 | local_subscription、api_payg、local_model 三组。 | 可选 CLI 缺失不影响可用服务。 |
+| **P3-C6** | 长会话历史游标分页与跨页引用定位 | `snapshot({ chatId, limit? })` 分页字段；新增 `messages.listBefore` 与 `messages.loadAround` | `timeline` 新增：`hasMoreBefore: boolean`、`oldestLoadedMsgSeq: number \| null`（默认首屏返回最新 `50` 条）。<br>`messages.listBefore({ chatId, beforeMsgSeq, limit? })` → 同结构增量历史页（含对应 `dispatches`、`runs`、`hasMoreBefore`）。<br>`messages.loadAround({ chatId, targetMsgSeq, radius? })` → 跨页引用跳转返回目标消息附近片段（含 `hasMoreAfter: boolean`）。 | 支持 500+ 条长会话首屏秒开、向上增量加载不跳屏、远端引用点击精准定位高亮，且与右上角「回到底部 / N 条新消息」胶囊无缝联动。 |
 
 ---
 
 ## 7. 盲审验收自检清单
 
-在提交 Phase 3 前端实现进入视觉盲审前，须逐项通过以下 8 项实测：
+在提交 Phase 3 前端实现进入视觉盲审前，须逐项通过以下 9 项实测：
 
 1. **全新安装首屏**：空数据目录启动呈现居中 `#FFFFFF` 开箱白卡（`#F5F5F5` 底），自动探测本机引擎，0 引擎就绪时仍可直接点击进入主界面，无炫光渐变、无强迫填 Key。
 2. **老用户零打扰**：存在任意历史联系人或会话的数据目录启动，直接进入三栏微信主界面，绝不弹出开箱页。
 3. **30 秒添加 API 好友**：点击 `+` →「添加 API 模型服务」→ 选 `DeepSeek`（或 `本地 Ollama`）→ 粘贴 Key + 点选模型（Ollama 免 Key）→「测试连接」中文反馈 →「保存服务」→「立即为它创建 AI 联系人」→ 在通讯录创建多个人设/记忆分身并拉入群聊。
-4. **密钥零明文泄露**：重新打开已保存 API 服务的编辑弹窗与左上角服务浮层，仅可见脱敏尾号（`sk-••••xxxx`），DOM、文案与错误提示中零完整明文 Key。
+4. **密钥零明文泄露**：重新打开已保存 API 服务的编辑弹窗与左上角服务浮层，仅可见脱敏尾号（`…xxxx`），DOM、文案与错误提示中零完整明文 Key。
 5. **计费来源一眼可辨**：检查服务浮层、新建联系人底座下拉框、名片页、重名 `@` 候选与气泡副标，本机工具、云端 API 按量计费与本地模型清晰可辨，且主聊天普通气泡保持纯净。
 6. **删除保护完整**：删除已绑定联系人的 API 服务前弹出受影响联系人名单确认窗；删除后联系人、聊天记录与 `memory.md` 均保留，且提示重新选择服务。
 7. **500+ 长会话顺滑**：注入 500 条消息测试会话，切换秒开、向上滚动加载更早消息不跳屏，滚动离开底部显示右上角白色「↓ 回到底部」胶囊，新消息到达变为微信绿「↓ N 条新消息」且不抢滚动条。
 8. **原生 macOS 质感**：`.icns` 微信绿圆角方标 + 纯白聊天气泡 + Y 字母在小尺寸下清晰无糊边；原生菜单栏「关于 Y信」动态展示版本号与开源致谢，编辑快捷键原生可用。
+9. **双端窗口**　Mac 交通灯与侧栏位置不变。Windows 验证拖拽、还原、关闭、键盘焦点及 100% / 125% / 150% 缩放，检查两个 mock 入口和真实安装包。

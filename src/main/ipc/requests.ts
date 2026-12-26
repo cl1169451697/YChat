@@ -1,3 +1,4 @@
+import { phase3Input } from '@shared/contracts/phase3-input'
 import { z } from 'zod'
 import { isId, MEMORY_PHRASES } from '@shared/contracts'
 import { validateCreatePath } from '../security/policy'
@@ -83,6 +84,7 @@ const send = object({
 
 // Strict structural checks only. Passing this boundary never grants object or file access.
 export const request = {
+  ...phase3Input,
   contact: z.union([create(contact.extend({ initialMemory: text.exactOptional() })), update(contact), remove]),
   readMemory: object({ contactId: id }),
   writeMemory: object({ contactId: id, expectedRev: rev, memory: text }),
@@ -131,7 +133,7 @@ export const request = {
     object({ ...conflict, choice: z.literal('merge'), memory: utf8(1024 * 1024) }),
   ]),
   cancel: object({ runId: id, generation: rev }),
-  snapshot: plain.pipe(object({ chatId: id.exactOptional() })),
+  snapshot: plain.pipe(phase3Input.snapshot),
   subscribe: object({ subscriptionId: rev, chatId: id, afterEventSeq: cursor }),
   subscription: object({ subscriptionId: rev }),
 }

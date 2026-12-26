@@ -92,7 +92,7 @@ try {
     assert.equal(result.status, 0, phase + ' exit ' + result.status + ', signal ' + result.signal)
     assert.match(result.stdout, /Clipboard restored/)
     assert.match(result.stdout, /Yxin production window passed (create|reopen) PNG presets 6 clipboard write passed, console errors 0/)
-    assert.match(result.stdout, /30 IPC.*PNG 200.*404.*NOT_INSTALLED/)
+    assert.match(result.stdout, /46 IPC.*PNG 200.*404.*NOT_INSTALLED/)
     if (phase === 'reopen') {
       assert.match(result.stdout, /Stop review and workspace unlock passed/)
       assert.match(result.stdout, /trace, diff and rollback passed/)

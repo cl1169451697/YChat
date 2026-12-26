@@ -1,6 +1,7 @@
+import { apiResult } from './api-results'
 import type { WebFrameMain } from 'electron'
 import { z } from 'zod'
-import { ErrorCode, IPC, type Result } from '@shared/contracts'
+import { ErrorCode, IPC, MENU_ACTIONS, type Result } from '@shared/contracts'
 import { failure, type MainServices } from './services'
 import { request, validPayload } from './requests'
 
@@ -49,7 +50,7 @@ export function registerIpc(contents: WindowContents, trustedUrl: string, servic
         const parsed = schema.safeParse(args)
         if (!parsed.success) return invalid
         const result = await action(valid, ...parsed.data)
-        return valid() ? result : unauthorized
+        return valid() ? apiResult(channel, result, parsed.data) : unauthorized
       } catch {
         return internal
       }
@@ -66,6 +67,20 @@ export function registerIpc(contents: WindowContents, trustedUrl: string, servic
   handle(IPC.directory.pick, z.tuple([request.pick]), (_, input) => services.directory.pick(input))
   handle(IPC.directory.reveal, z.tuple([request.reveal]), (_, input) => services.directory.reveal(input))
   handle(IPC.conversation.apply, z.tuple([request.conversation]), (_, input) => services.conversation.apply(input))
+  handle(IPC.onboarding.read, z.tuple([]), () => services.onboarding.read())
+  handle(IPC.onboarding.detectCli, z.tuple([request.detectCli]), (_, input) => services.onboarding.detectCli(input))
+  handle(IPC.onboarding.complete, z.tuple([request.complete]), (_, input) => services.onboarding.complete(input))
+  handle(IPC.endpoint.listApi, z.tuple([]), () => services.endpoint.listApi())
+  handle(IPC.endpoint.apply, z.tuple([request.applyApi]), (_, input) => services.endpoint.apply(input))
+  handle(IPC.endpoint.testApi, z.tuple([request.testApi]), (_, input) => services.endpoint.testApi(input))
+  handle(IPC.endpoint.inspectDelete, z.tuple([request.inspectDelete]), (_, input) => services.endpoint.inspectDelete(input))
+  handle(IPC.endpoint.deleteApi, z.tuple([request.deleteApi]), (_, input) => services.endpoint.deleteApi(input))
+  handle(IPC.messages.listBefore, z.tuple([request.listBefore]), (_, input) => services.messages.listBefore(input))
+  handle(IPC.messages.loadAround, z.tuple([request.loadAround]), (_, input) => services.messages.loadAround(input))
+  handle(IPC.app.info, z.tuple([]), () => services.app.info())
+  handle(IPC.window.minimize, z.tuple([]), () => services.window.minimize())
+  handle(IPC.window.toggleMaximize, z.tuple([]), () => services.window.toggleMaximize())
+  handle(IPC.window.close, z.tuple([]), () => services.window.close())
   handle(IPC.endpoint.check, z.tuple([request.check]), (_, input) => services.endpoint.check(input))
   handle(IPC.message.send, z.tuple([request.send]), (_, input) => services.message.send(input))
   handle(IPC.run.cancel, z.tuple([request.cancel]), (_, input) => services.run.cancel(input))
@@ -124,6 +139,15 @@ export function registerIpc(contents: WindowContents, trustedUrl: string, servic
   handle(IPC.subscribeChats, z.tuple([request.subscription]), (valid, { subscriptionId }) =>
     start(subscriptionId, valid, live => services.subscribeChats(() => {
       if (live()) contents.mainFrame.send(IPC.chatsChanged, subscriptionId)
+    })))
+  handle(IPC.app.onMenuAction, z.tuple([request.subscription]), (valid, { subscriptionId }) =>
+    start(subscriptionId, valid, live => services.app.onMenuAction(action => {
+      if (live() && MENU_ACTIONS.includes(action)) contents.mainFrame.send(IPC.menuAction, subscriptionId, action)
+    })))
+  handle(IPC.window.onStateChanged, z.tuple([request.subscription]), (valid, { subscriptionId }) =>
+    start(subscriptionId, valid, live => services.window.onStateChanged(({ isMaximized }) => {
+      if (live() && typeof isMaximized === 'boolean')
+        contents.mainFrame.send(IPC.windowState, subscriptionId, { isMaximized })
     })))
   handle(IPC.unsubscribe, z.tuple([request.subscription]), async (_, { subscriptionId }) => {
     stop(subscriptionId)

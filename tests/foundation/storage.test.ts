@@ -27,10 +27,10 @@ it('checks the WAL fix by release series, including both backports', () => {
   for (const v of ['3.44.6', '3.50.7', '3.51.3', '3.54.1']) expect(hasWalResetFix(v)).toBe(true)
 })
 
-it('creates 36 strict tables and five views in a disk WAL, retaining edits on reconnect', () => {
+it('creates 38 strict tables and five views in a disk WAL, retaining edits on reconnect', () => {
   migrate(db)
   const tables = db.prepare("SELECT strict FROM pragma_table_list WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
-  expect(tables).toHaveLength(36)
+  expect(tables).toHaveLength(38)
   expect(tables.every(row => row.strict === 1)).toBe(true)
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE type='view' ORDER BY name").all().map(row => row.name))
     .toEqual(['avatar_members', 'bound_roots', 'mentions', 'root_locks', 'run_summary'])
@@ -50,7 +50,7 @@ it('creates 36 strict tables and five views in a disk WAL, retaining edits on re
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(db.prepare('PRAGMA synchronous').get()).toEqual({ synchronous: 2 })
   expect(db.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 })
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 })
   expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   expect(db.prepare('SELECT cli_path,rev FROM endpoints WHERE id=?').get(codex)).toEqual({ cli_path: '/mock/path', rev: 2 })
@@ -62,7 +62,7 @@ it('rolls back a partial migration and refuses a future schema', () => {
   expect(db.isTransaction).toBe(false)
   expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(0)
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()).toEqual([{ name: 'contacts' }])
-  db.exec('PRAGMA user_version=4')
+  db.exec('PRAGMA user_version=5')
   expect(() => migrate(db)).toThrow(/Unsupported/)
 })
 

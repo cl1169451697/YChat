@@ -91,8 +91,9 @@ export function phase1Library(db: SqliteDriver) {
     assert.deepEqual(current.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal(current.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok')
     if (!upgraded) return
-    assert.equal(current.prepare('PRAGMA user_version').get()?.user_version, 3)
-    assert.deepEqual(tableNames(current).filter(name => !names.includes(name)), newTables)
+    assert.equal(current.prepare('PRAGMA user_version').get()?.user_version, 4)
+    assert.deepEqual(tableNames(current).filter(name => !names.includes(name)),
+      [...newTables, 'api_endpoint_settings', 'app_state'].sort())
     assert.equal(current.prepare("SELECT count(*) n FROM endpoints WHERE provider='claude-code' AND model='default' AND cli_path IS NULL").get()?.n, 1)
     assert.equal(current.prepare("SELECT count(*) n FROM announcement_state WHERE version=2 AND seen_rev=2 AND updated_at IS NULL").get()?.n, 1)
   }
