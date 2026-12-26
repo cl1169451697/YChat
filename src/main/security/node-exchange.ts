@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSy
 import { dirname, join } from 'node:path'
 import { ErrorCode } from '@shared/contracts'
 import { directorySync, owned } from '../platform/files'
-import { physicalKey, requireSafe, sha256, textOnly, type FileRecord } from '../workspace'
+import { physicalKey, requireSafe, sha256, textOnly, WorkspaceError, type FileRecord } from '../workspace'
 import type { Metadata } from './exchange'
 
 function inspect(path: string, links = 1n): Metadata | null {
@@ -30,6 +30,11 @@ function matches(actual: Metadata | null, expected: Metadata | null, namespaceCh
     (namespaceChanged && field === 'ctime') || actual[field] === expected[field])
 }
 
+// Distinguish a verified no-op from a generic lease failure during installation.
+export class ReplacementLocked extends WorkspaceError {
+  constructor() { super(ErrorCode.LOCK_CONFLICT) }
+}
+
 // NTFS: retain the displaced inode by hard link in the private journal before
 // one atomic replace. Never rename the old target away to create a write gap.
 // Node has no rename-exchange or compare-and-swap syscall. This depends on the
@@ -37,7 +42,7 @@ function matches(actual: Metadata | null, expected: Metadata | null, namespaceCh
 // any discrepancy. An interrupted step deliberately leaves recovery evidence.
 export function nodeExchange(target: string, archive: string, parentKey: string, expected: FileRecord | null,
                              verify: () => void, operation?: { text:string | null; mode:number },
-                             fault?: (stage:'staged'|'preserved'|'installed') => void) {
+                             fault?: (stage:'staged'|'preserved'|'replacing'|'installed') => void) {
   const parent = dirname(target), stage = join(archive,'candidate'), saved = join(archive,'entry')
   const vaultKey = physicalKey(lstatSync(archive,{ bigint:true }))
   const checkDirs = () => {
@@ -82,9 +87,29 @@ export function nodeExchange(target: string, archive: string, parentKey: string,
     directorySync(archive)
     fault?.('preserved')
     checkDirs()
-    requireSafe(matches(inspect(saved,2n),old,true) && matches(inspect(stage),candidate) &&
-      matches(inspect(target,2n),old,true),ErrorCode.PUBLICATION_UNCERTAIN)
-    renameSync(stage,target)
+    const linked = inspect(target,2n)
+    requireSafe(matches(linked,old,true) && matches(inspect(saved,2n),linked) &&
+      matches(inspect(stage),candidate),ErrorCode.PUBLICATION_UNCERTAIN)
+    try {
+      fault?.('replacing')
+      renameSync(stage,target)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code !== 'EPERM' && code !== 'EBUSY') throw error
+      // A sharing violation alone does not prove that the replace failed.
+      // Pin both hard links (including post-link ctime) and the candidate
+      // before removing only our journal entries. Never unlink the target.
+      checkDirs()
+      requireSafe(matches(inspect(target,2n),linked) && matches(inspect(saved,2n),linked) &&
+        matches(inspect(stage),candidate),ErrorCode.PUBLICATION_UNCERTAIN)
+      unlinkSync(saved)
+      unlinkSync(stage)
+      directorySync(archive)
+      checkDirs()
+      requireSafe(matches(inspect(target),old,true) && !inspect(saved) && !inspect(stage),
+        ErrorCode.PUBLICATION_UNCERTAIN)
+      throw new ReplacementLocked()
+    }
   }
   fault?.('installed')
   directorySync(parent)

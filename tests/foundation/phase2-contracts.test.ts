@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { expect, expectTypeOf, it, onTestFinished, vi } from 'vitest'
@@ -157,10 +157,20 @@ it('requires independent trusted evidence before declaring Claude ready and cach
   writeFileSync(file, 'fixture: never execute', { mode: 0o700 })
   const id = '00000000-0000-4000-8000-000000000013'
   const endpoint: ModelEndpoint = await data.endpoints.configure(id, 1, file)
+  if (process.platform === 'win32') {
+    const version = vi.spyOn(windows, 'fileVersion').mockReturnValue('2.0.0')
+    try {
+      expect(await new EndpointHealthProbe().probe(endpoint)).toMatchObject({
+        cli: 'present', version: '2.0.0', auth: 'unknown', protocol: 'unknown', capabilities: [],
+      })
+      expect(version).toHaveBeenCalledWith(realpathSync.native(file))
+    } finally { version.mockRestore() }
+  }
   const check = vi.fn(async (_file: unknown, args: readonly string[]) =>
     args[0] === '--version' ? '2.0.0 (Claude Code)' : '--input-format --output-format stream-json')
   const noProof = new EndpointHealthProbe(undefined, check)
   const cold = await noProof.probe(endpoint)
+  expect(check.mock.calls[0]?.[0]).toMatchObject({ path: realpathSync.native(file) })
   expect(check.mock.calls.map(call => call[1])).toEqual([['--version'], ['--help']])
   expect(cold).toMatchObject({ cli: 'present', auth: 'unknown', protocol: 'unknown', capabilities: [] })
   const complete = new EndpointHealthProbe(() => ({ auth: 'verified', protocol: 'ok',

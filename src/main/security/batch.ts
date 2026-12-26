@@ -9,6 +9,7 @@ import { changedPaths, requireSafe, sha256, WorkspaceError, type Baseline, type 
   type WorkspaceLockManager, type WorkspaceSnapshotService } from '../workspace'
 import { unifiedDiff } from './diff'
 import { checkSaved, exchange, readVersion, saveVersion, type Displaced, type Metadata } from './exchange'
+import { ReplacementLocked } from './node-exchange'
 import { hashRows, modified, normalizeScope, pathKey, validateCreatePath, type ApprovalGate, type BatchScope,
   type CandidateRow } from './policy'
 import { materialText } from '../drivers/attachments'
@@ -220,11 +221,16 @@ export async function publishBatch(s: YxinStore, approvals: ApprovalGate, locks:
   } catch (error) {
     if (stage === 'proposed' && s.get("SELECT 1 FROM diff_summaries WHERE id=? AND stage='declined'", patchId))
       throw error
-    const uncertain = stage === 'applying'
+    // A verified lock refusal covers only this step. An earlier installation
+    // still needs recovery, even when the locked target is intact.
+    const locked = error instanceof ReplacementLocked
+    const uncertain = stage === 'applying' && (!locked ||
+      !!s.get("SELECT 1 FROM change_log WHERE patch_id=? AND phase='after_step'", patchId))
     if (uncertain) locks.block(lease)
     s.tx(() => {
       advance(s, patchId, stage, uncertain ? 'blocked' : stage === 'proposed' ? 'declined' : 'aborted')
-      logChange(s, patchId, null, uncertain ? 'blocked' : stage === 'proposed' ? 'declined' : 'refused', { fence })
+      logChange(s, patchId, null, uncertain ? 'blocked' : stage === 'proposed' ? 'declined' : 'refused',
+        locked ? { fence, reason: error.code } : { fence })
     })
     if (uncertain) throw new WorkspaceError(ErrorCode.PUBLICATION_UNCERTAIN)
     throw error

@@ -45,9 +45,10 @@ export async function setup(files: PathRequest[] | null) {
   return { f, s, dir, key, root, chat, workspace, locks, access, snapshots, baseline, lease }
 }
 
-export async function patch() {
+export async function patch(scopeType: 'mixed' | 'modify-only' = 'mixed') {
   const proposal: Proposal = { files: [{ path: 'a.md', op: 'create', text: 'new\n' },
     { path: 'b.ts', op: 'modify', text: 'one\r\nthree\r\n' }, { path: 'c.md', op: 'modify', text: '末行\n' }] }
+  if (scopeType === 'modify-only') proposal.files = proposal.files.filter(file => file.op === 'modify')
   const files = proposal.files.map(({ path, op }) => ({ path, op }))
   const p = await setup(files)
   const { f, s, key, chat, workspace, locks, snapshots, baseline, lease, access } = p

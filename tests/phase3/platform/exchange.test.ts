@@ -1,9 +1,9 @@
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync,
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { nodeExchange } from '@main/security/node-exchange'
+import { nodeExchange, ReplacementLocked } from '@main/security/node-exchange'
 import { physicalKey, sha256, type FileRecord } from '@main/workspace'
 
 function fixture() {
@@ -22,11 +22,20 @@ function fixture() {
   }
   return {dir,path,archive,key,update,dispose,record}
 }
-it('replaces once, preserves the original descriptor and restores a preimage', () => {
+it('respects open descriptors and restores an unlocked replacement from its preimage', () => {
   const {dir,path,archive,key,update,dispose,record} = fixture()
   writeFileSync(path,'old')
-  const fd = openSync(path,'r+')
+  let fd: number | undefined = openSync(path,'r+')
   try {
+    if (process.platform === 'win32') {
+      const before = record()
+      expect(() => nodeExchange(path,archive,key,before,()=>{},update)).toThrow(ReplacementLocked)
+      expect(record()).toEqual({...before,ctime:expect.any(String)})
+      expect(lstatSync(path).nlink).toBe(1)
+      expect(readdirSync(archive)).toEqual([])
+      closeSync(fd)
+      fd = undefined
+    }
     const before = record()
     const result = nodeExchange(path,archive,key,before,()=>{},update)!
     expect(result.saved?.key).toBe(before.key)
@@ -35,10 +44,30 @@ it('replaces once, preserves the original descriptor and restores a preimage', (
     mkdirSync(undo,{mode:0o700})
     nodeExchange(path,undo,key,record(),()=>{},{...update,text:'old'})
     expect(readFileSync(path,'utf8')).toBe('old')
-    writeSync(fd,'late')
-    expect(readFileSync(join(archive,'entry'),'utf8')).toBe('late')
+    if (fd !== undefined) writeSync(fd,'late')
+    expect(readFileSync(join(archive,'entry'),'utf8')).toBe(fd === undefined ? 'old' : 'late')
     expect(readFileSync(join(undo,'entry'),'utf8')).toBe('next')
-  } finally { closeSync(fd);dispose() }
+  } finally { if (fd !== undefined) closeSync(fd);dispose() }
+})
+it.each(['EPERM','EBUSY'])('cleans up only a verified unchanged replacement on %s', code => {
+  const {path,archive,key,update,dispose,record} = fixture()
+  try {
+    writeFileSync(path,'old')
+    const before = record()
+    const attempt = (edit: boolean) => nodeExchange(path,archive,key,record(),()=>{},update,stage => {
+      if (stage !== 'replacing') return
+      if (edit) writeFileSync(path,'external')
+      throw Object.assign(Error(),{code})
+    })
+    expect(() => attempt(false)).toThrow(ReplacementLocked)
+    expect(record()).toEqual({...before,ctime:expect.any(String)})
+    expect(lstatSync(path).nlink).toBe(1)
+    expect(readdirSync(archive)).toEqual([])
+    expect(() => attempt(true)).toThrow('PUBLICATION_UNCERTAIN')
+    expect(readFileSync(path,'utf8')).toBe('external')
+    expect(readFileSync(join(archive,'entry'),'utf8')).toBe('external')
+    expect(readFileSync(join(archive,'candidate'),'utf8')).toBe('next')
+  } finally { dispose() }
 })
 it('exclusive creation and rollback retain the displaced file', () => {
   const {dir,path,archive,key,update,dispose,record} = fixture()

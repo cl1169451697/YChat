@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { ENGINE_COMMAND, type Engine } from '@shared/contracts'
 import { drivePath, pathKey, system32, systemRoot } from './paths'
 import { publisher } from './windows'
+import { canonicalWindowsPath } from './windows-path'
 
 // Discovery paths and launch environments are deliberately separate, as in
 // stablyai/orca d8f7192 windows-command-paths and windows-discovery-path.
@@ -67,14 +68,14 @@ const signers = {
   'claude-code': /^Anthropic(?:,? PBC)?$/i,
 }
 export function windowsExecutable(raw: string, engine?: Engine, verify = true) {
-  const path = drivePath(raw)
+  const path = canonicalWindowsPath(raw)
   const provider = engine ?? (Object.keys(ENGINE_COMMAND) as Engine[]).find(e =>
     win32.basename(path).toLowerCase() === ENGINE_COMMAND[e]+'.exe')
   if (!provider) throw Error()
   const ordinary = (name: string) => {
     const stat = lstatSync(name,{ bigint:true })
     if (!stat.isFile() || stat.nlink !== 1n || !stat.ino || !stat.dev ||
-      pathKey(realpathSync.native(name)) !== pathKey(name)) throw Error()
+      pathKey(canonicalWindowsPath(name)) !== pathKey(name)) throw Error()
     return [stat.dev,stat.ino,stat.ctimeNs,stat.size,stat.mtimeNs].join(':')
   }
   ordinary(path)

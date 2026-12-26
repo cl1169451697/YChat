@@ -1,7 +1,8 @@
-import { closeSync, existsSync, renameSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, renameSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import { it, expect } from 'vitest'
-import { saveVersion } from '@main/security/exchange'
+import { it, expect, vi } from 'vitest'
+import * as exchanges from '@main/security/exchange'
+import { ReplacementLocked } from '@main/security/node-exchange'
 import { sha256 } from '@main/workspace'
 import { protectedName } from '@main/storage/content'
 import { ExitProofs } from '@main/runner/recovery'
@@ -34,7 +35,7 @@ it('journals all preimages, publishes under one native approval, and restores by
     { fence: 2, stage: 'prechecked' }, { fence: 3, stage: 'rolled_back' }])
   expect(p.s.all("SELECT * FROM change_log WHERE phase='after_step'")).toHaveLength(6)
   expect(() => p.s.run("UPDATE change_log SET evidence='{}'")).toThrow()
-}, 20000)
+}, process.platform === 'win32' ? 180_000 : 20_000)
 
 it.each(['../escape.md', 'dev.env.local', 'dev.env.local.md', 'file.pem', '.git/a.ts', 'my-service-account.md',
   'mySecrets.md', 'a.key', 'file%2fnew.ts', 'package.json', 'node_modules/a.ts', 'lib/.envrc'])('rejects %s', path => {
@@ -87,7 +88,7 @@ it('withholds paths and frozen bytes of historical sensitive files even when the
   for (const [i, path] of privateFiles.entries()) {
     const body = 'historical content ' + i
     p.s.run('INSERT INTO patch_files(patch_id,pos,path,path_key,op,candidate_id,candidate_hash,added,deleted) VALUES(?,?,?,?,?,?,?,?,?)',
-      ref.diffId, i + 3, path, path, 'create', saveVersion(p.s.root, body), sha256(body), 1, 0)
+      ref.diffId, i + 3, path, path, 'create', exchanges.saveVersion(p.s.root, body), sha256(body), 1, 0)
     expect(await p.diff.getDetail({ ...ref, index: i + 3, offset: 0 }))
       .toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
   }
@@ -133,11 +134,57 @@ it('blocks mid-publication without undoing or losing a concurrent external write
   expect(readFileSync(join(p.dir, 'a.md'), 'utf8')).toBe('new\n')
   expect(diffSummary(p.s, p.key.runId)?.state).toBe('blocked')
 })
+it.each(['modify-only','mixed'] as const)('handles a locked replacement in a %s patch', async kind => {
+  const p = await patch(kind)
+  const target = join(p.dir, 'b.ts')
+  const before = statSync(target, { bigint: true })
+  const fd = openSync(target, 'r+')
+  // Windows exercises the real rename. On POSIX inject the same verified
+  // refusal only at the install step, after the normal preflight.
+  const exchange = exchanges.exchange
+  const mock = process.platform === 'win32' ? undefined : vi.spyOn(exchanges, 'exchange').mockImplementation((...args) => {
+    if (args[2] === 'b.ts' && args[5]) throw new ReplacementLocked()
+    return exchange(...args)
+  })
+  try {
+    const partial = kind === 'mixed'
+    await expect(p.apply()).rejects.toThrow(partial ? 'PUBLICATION_UNCERTAIN' : 'LOCK_CONFLICT')
+    expect(p.review).toHaveBeenCalledOnce()
+    expect(readFileSync(target, 'utf8')).toBe('one\r\ntwo\r\n')
+    expect(statSync(target, { bigint: true })).toMatchObject({
+      dev: before.dev, ino: before.ino, mtimeNs: before.mtimeNs, mode: before.mode, nlink: 1n,
+    })
+    expect(readFileSync(join(p.dir, 'c.md'), 'utf8')).toBe('末行')
+    expect(existsSync(join(p.dir, 'a.md'))).toBe(partial)
+    if (partial) expect(readFileSync(join(p.dir, 'a.md'), 'utf8')).toBe('new\n')
+    expect(diffSummary(p.s, p.key.runId)?.state).toBe(partial ? 'blocked' : 'aborted')
+    expect(p.locks.state(p.root)).toBe(partial ? 'blocked' : 'writing')
+    new ExitProofs(p.f.data, p.access, p.snapshots).recoverChanges()
+    expect(diffSummary(p.s, p.key.runId)?.state).toBe(partial ? 'blocked' : 'aborted')
+  } finally { mock?.mockRestore(); closeSync(fd) }
+})
+
+// Windows cannot displace an open target. Exercise the same quarantine
+// integrity checks by opening the actual saved inode after publication.
+async function publishForLateWrite(p: Awaited<ReturnType<typeof patch>>) {
+  if (process.platform !== 'win32') {
+    const fd = openSync(join(p.dir, 'b.ts'), 'r+')
+    try { return { ref: await p.publish(), fd } }
+    catch (error) { closeSync(fd); throw error }
+  }
+  const ref = await p.publish()
+  const { evidence } = p.s.one<{ evidence: string }>(
+    "SELECT evidence FROM change_log WHERE patch_id=? AND phase='after_step' AND pos=1", ref.diffId)
+  const dir = join(p.s.root, 'versions', JSON.parse(evidence).displaced.id)
+  const saved = join(dir, readdirSync(dir)[0]!, 'entry')
+  expect(readFileSync(saved, 'utf8')).toBe('one\r\ntwo\r\n')
+  return { ref, fd: openSync(saved, 'r+') }
+}
+
 it('retains displaced inodes and detects late writes on old descriptors', async () => {
   const p = await patch()
-  const fd = openSync(join(p.dir, 'b.ts'), 'r+')
+  const { ref, fd } = await publishForLateWrite(p)
   try {
-    const ref = await p.publish()
     writeSync(fd, 'outside')
     expect(() => preserved(p.s, ref.diffId)).toThrow()
     expect(await ok(p.diff.checkRollback(ref))).toMatchObject({ canRollback: false })
@@ -178,9 +225,8 @@ it('handles independent hunks and final newline changes', () => {
 
 it('blocks recovered late writes without changing the original terminal run', async () => {
   const p = await patch()
-  const fd = openSync(join(p.dir, 'b.ts'), 'r+')
+  const { ref, fd } = await publishForLateWrite(p)
   try {
-    const ref = await p.publish()
     writeSync(fd, 'late')
     const proofs = new ExitProofs(p.f.data, p.access, p.snapshots)
     proofs.recoverChanges()
