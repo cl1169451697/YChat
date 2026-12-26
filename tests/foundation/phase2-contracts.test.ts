@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
 import { expect, expectTypeOf, it, onTestFinished, vi } from 'vitest'
 import {
   ENGINE_COMMAND, ErrorCode, MEMORY_PHRASES, type AddedErrorCode, type ApiV2, type EndpointHealth, type MemoryRead,
   type ModelEndpoint, type PathRequest, type Result, type RunEvent, type SnapshotV2, type YxinError,
 } from '@shared/contracts'
 import { EventJournal, changed } from '@main/conversations/events'
+import * as windows from '@main/platform/windows'
 import { EndpointHealthProbe } from '@main/drivers'
 import { YxinData } from '@main/storage'
 import { getEndpointHealthPresentation, getProviderDisplayName } from '@renderer/lib/format'
@@ -110,7 +111,7 @@ it('seeds Claude Code as unknown, supports contacts and reports missing without 
 it('keeps a cold login diagnosis bound to its winning configuration and clears it on success', async () => {
   const f = fixture()
   const initial = (await f.snapshot()).endpoints[0]!
-  const ep = await f.data.endpoints.configure(initial.id, initial.configRev, '/mock/bin/codex', false, 'first')
+  const ep = await f.data.endpoints.configure(initial.id, initial.configRev, resolvePath('/mock/bin/codex'), false, 'first')
   const required: EndpointHealth = { endpointId: ep.id, configRev: ep.configRev, checkedAt: 200,
     cli: 'present', auth: 'required', protocol: 'ok', version: 'offline', capabilities: [] }
   await f.data.endpoints.record(required)
@@ -148,7 +149,11 @@ it('requires independent trusted evidence before declaring Claude ready and cach
   const root = mkdtempSync(join(tmpdir(), 'yxin-claude-offline-'))
   const data = new YxinData(root)
   onTestFinished(async () => { await data.close(); rmSync(root, { recursive: true, force: true }) })
-  const file = join(root, 'claude')
+  const file = join(root, process.platform === 'win32' ? 'claude.exe' : 'claude')
+  if (process.platform === 'win32') {
+    const signer = vi.spyOn(windows, 'publisher').mockReturnValue('Anthropic')
+    onTestFinished(() => { signer.mockRestore() })
+  }
   writeFileSync(file, 'fixture: never execute', { mode: 0o700 })
   const id = '00000000-0000-4000-8000-000000000013'
   const endpoint: ModelEndpoint = await data.endpoints.configure(id, 1, file)

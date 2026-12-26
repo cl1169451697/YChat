@@ -133,6 +133,7 @@ export function decoder(protocol: ApiProtocol) {
         ensure(stopped)
         done = true
         return
+      default: throw new Fault(Code.PROTOCOL_ERROR)
     }
   }
   return {

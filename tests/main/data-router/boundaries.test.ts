@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { endpointId, fixture, mention, ok, send, text } from './fixture'
@@ -50,7 +51,7 @@ it('invalidates old authorizations and prior binding content for all chats shari
   const old = await f.send(x, [text('上一授权的私密材料'), mention(a.id)])
   await f.send(y, [mention(a.id)])
   const store = f.data.workspaces
-  await expect(store.updateGrant(x.workspaceId!, 1, { ...f.grant, canonicalPath: '/other' }))
+  await expect(store.updateGrant(x.workspaceId!, 1, { ...f.grant, canonicalPath: resolvePath('/other') }))
     .rejects.toMatchObject({ detail: { code: 'BASE_CHANGED' } })
   await store.updateGrant(x.workspaceId!, 1, { ...f.grant, grantRef: randomUUID() })
   expect(f.data.ledger.pending()).toEqual([])
@@ -60,7 +61,7 @@ it('invalidates old authorizations and prior binding content for all chats shari
     .toMatchObject({ error: { code: 'QUOTE_UNAVAILABLE' } })
   const task = await f.send(chat, [mention(a.id)])
   expect((await f.snapshot(x)).timeline!.dispatches.at(-1)?.bindingRev).toBe(2)
-  await f.data.endpoints.configure(endpointId, 1, '/mock/bin/new')
+  await f.data.endpoints.configure(endpointId, 1, resolvePath('/mock/bin/new'))
   expect(await f.data.ledger.claim(task.inputId)).toEqual([])
 })
 

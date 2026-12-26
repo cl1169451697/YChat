@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, parse as parsePath, resolve } from 'node:path'
+import { nestedPaths, pathKey } from '../platform/paths'
 import { ErrorCode, isId, type Api, type ChatOp, type Conversation, type Workspace } from '@shared/contracts'
 import { active } from '../contacts/contacts'
 import { request } from '../ipc/requests'
@@ -16,22 +17,18 @@ export function chatById(s: YxinStore, id: string) {
   return s.one<Conversation>(`SELECT ${chatColumns} FROM conversations WHERE id=?`, id)
 }
 
-function overlaps(a: string, b: string) {
-  return a === b || a.startsWith(b + sep) || b.startsWith(a + sep)
-}
-
 function bind(s: YxinStore, grant: Grant) {
   grant.revalidate?.()
   const { canonicalPath: path, displayPath, physicalKey, grantRef } = grant
-  authorized(isAbsolute(path) && resolve(path) === path && path !== sep && isId(grantRef) && physicalKey)
+  authorized(isAbsolute(path) && resolve(path) === path && path !== parsePath(path).root && isId(grantRef) && physicalKey)
   check(/^…\/[^/\\\x00-\x1f]+$/u.test(displayPath), ErrorCode.UNSAFE_PATH)
-  check(!overlaps(path, s.root), ErrorCode.UNSAFE_PATH)
+  check(!nestedPaths(path, s.root), ErrorCode.UNSAFE_PATH)
   for (const prior of s.all<Workspace>('SELECT * FROM workspaces')) {
     if (prior.physicalKey === physicalKey) {
-      check(prior.canonicalPath === path, ErrorCode.BASE_CHANGED, '目录身份已变化。')
+      check(pathKey(prior.canonicalPath) === pathKey(path), ErrorCode.BASE_CHANGED, '目录身份已变化。')
       return prior.id
     }
-    check(!overlaps(prior.canonicalPath, path), ErrorCode.BASE_CHANGED, '目录重叠或身份已变化。')
+    check(!nestedPaths(prior.canonicalPath, path), ErrorCode.BASE_CHANGED, '目录重叠或身份已变化。')
   }
   const id = randomUUID()
   s.run('INSERT INTO workspaces(id,canonical_path,display_path,physical_key,grant_ref) VALUES(?,?,?,?,?)',
@@ -53,7 +50,7 @@ export class WorkspaceStore {
     return this.s.write(() => {
       const old = this.get(id)
       revision(expectedRev, old.rev)
-      check(old.physicalKey === grant.physicalKey && old.canonicalPath === grant.canonicalPath,
+      check(old.physicalKey === grant.physicalKey && pathKey(old.canonicalPath) === pathKey(grant.canonicalPath),
         ErrorCode.BASE_CHANGED, '请为新目录创建群聊。')
       authorized(isId(grant.grantRef))
       check(this.s.run('UPDATE workspaces SET grant_ref=?,binding_rev=binding_rev+1,rev=rev+1 WHERE id=? AND rev=?',

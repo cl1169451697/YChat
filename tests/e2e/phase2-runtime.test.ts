@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { attachmentUrl, ENGINE_COMMAND, type DiffSummary, type Engine, type PackV2, type PathRequest,
   type SendV2 } from '@shared/contracts'
@@ -35,11 +35,11 @@ it('upgrades a real v2 library including the original private Markdown and immut
     db.exec(privateSchema)
     const doc = (kind: string, filename: string, content: string) => {
       const id = randomUUID()
-      const path = join('versions', id, randomUUID())
+      const path = posix.join('versions', id, randomUUID())
       const copy = join(root, 'contacts', contactId)
       mkdirSync(copy, { recursive: true, mode: 0o700 })
       mkdirSync(join(root, path), { recursive: true, mode: 0o700 })
-      const version = join(path, '1-' + filename)
+      const version = posix.join(path, '1-' + filename)
       writeFileSync(join(root, version), content, { mode: 0o600 })
       writeFileSync(join(copy, filename), content, { mode: 0o600 })
       db.prepare('INSERT INTO documents VALUES(?,?,?)').run(id, contactId, kind)

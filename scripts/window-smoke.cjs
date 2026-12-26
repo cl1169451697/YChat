@@ -1,9 +1,10 @@
-const { app, BrowserWindow, clipboard, ClipboardItem, dialog, nativeImage, session } = require('electron')
+const { createServer } = require('node:http')
+const { app, Menu, safeStorage, BrowserWindow, clipboard, dialog, nativeImage, session } = require('electron')
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { dirname, join } = require('node:path')
 const { homedir } = require('node:os')
-const { lstatSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+const { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs')
 const { focus, gesture: authorize, controls, until } = require('./window-input.cjs')
 const phase = process.argv.at(-1)
 assert.ok(['create', 'reopen'].includes(phase) && process.env.YXIN_DATA_DIR?.includes('/yxin-production-'))
@@ -26,6 +27,12 @@ app.whenReady().then(() => {
   dialog.showMessageBox = async (_, options) => {
     assert.equal(options.defaultId, 0)
     assert.equal(options.cancelId, 0)
+    if (options.message === '确认移除 API 服务？') return { response: 1 }
+    if (options.message === '确认本轮 API 发送？') {
+      assert.match(options.detail, /本地模型/)
+      assert.match(options.detail, /127\.0\.0\.1/)
+      return { response: 1 }
+    }
     if (options.message === '核实任务已停止') {
       assert.equal(options.checkboxChecked, false)
       assert.match(options.detail, /老张/)
@@ -107,38 +114,28 @@ async function exercise(phase) {
     [...document.images].some(i => i.src.endsWith(ids[5]) && i.naturalWidth === 256))
   stop()
   stop()
-  return { engines: snap.endpoints.map(e => e.provider), auth: snap.health.map(h => h.auth),
+  return { engines: snap.endpoints.filter(e => e.provider !== 'api').map(e => e.provider), auth: snap.health.map(h => h.auth),
     groups: snap.groups.map(g => g.name), member: snap.contacts[0].displayName, memory, presets: ids.length }
 }
 
-// Exercise the real secure-origin browser clipboard API. Keep the previous
-// clipboard in main-process memory only, and leave a concurrent user copy alone.
+// The native helper retains raw pasteboard flavors and never prints them.
 async function checkCopy(web) {
   await focus(web)
   const marker = 'Y信复制测试 ' + randomUUID()
-  const original = await clipboard.readText()
-  const saved = await Promise.all((await clipboard.read()).map(async item => {
-    const entries = await Promise.all(item.types.map(async type => [type, await item.getType(type)]))
-    return new ClipboardItem(Object.fromEntries(entries))
-  }))
+  const { spawn } = require('node:child_process')
+  const { once } = require('node:events')
+  const child = spawn('/usr/bin/swift', [join(__dirname, 'clipboard-guard.swift'), marker],
+    { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exit = once(child, 'close')
   try {
+    await Promise.race([once(child.stdout, 'data'), exit.then(() => { throw Error('Pasteboard unavailable') })])
     await web.executeJavaScript('navigator.clipboard.writeText(' + JSON.stringify(marker) + ')', true)
-    // Browser-side completion can precede the macOS pasteboard update.
-    for (let i = 0; i < 100; i++) {
-      if (await clipboard.readText() === marker) return
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
-    throw Error('clipboard did not receive renderer text')
+    await until('renderer clipboard write', async () => await clipboard.readText() === marker)
   } finally {
-    if (await clipboard.readText() === marker) {
-      if (saved.length) await clipboard.write(saved)
-      else clipboard.clear()
-      assert.ok(await clipboard.readText() === original, 'clipboard text restoration failed')
-      const restored = await clipboard.read()
-      assert.ok(saved.length === restored.length && saved.every((item, i) =>
-        item.types.every(type => restored[i].types.includes(type))), 'clipboard formats not restored')
-      console.log('Clipboard restored')
-    } else console.log('Concurrent clipboard change preserved')
+    child.stdin.end()
+    const [code] = await exit
+    assert.equal(code, 0, code === 5 ? 'Concurrent clipboard change preserved' : 'Native clipboard verification failed')
+    console.log('Clipboard restored byte-for-byte')
   }
 }
 
@@ -173,8 +170,8 @@ async function openAnnouncements() {
 }
 
 const announcementReads = []
-async function phaseTwo(web, phase) {
-  const invoke = async (method, input, gesture = false, expectedFailure = false) => {
+function caller(web) {
+  return async (method, input, gesture = false, expectedFailure = false) => {
     if (gesture) await authorize(web)
     const result = await web.executeJavaScript('window.yxin.' + method + '(' + (JSON.stringify(input) ?? '') + ')')
     if (expectedFailure) {
@@ -186,6 +183,9 @@ async function phaseTwo(web, phase) {
     assert.ok(result.ok, method + ' ' + result.error?.code)
     return result.data
   }
+}
+async function phaseTwo(web, phase) {
+  const invoke = caller(web)
   const snapshot = await invoke('snapshot', {})
   const claude = snapshot.endpoints.find(e => e.provider === 'claude-code')
   if (phase === 'reopen') {
@@ -323,16 +323,17 @@ async function phaseTwo(web, phase) {
       conflictId: pair.conflict.conflictId, choice: 'keep' }, true)
     assert.equal((await invoke('contacts.readMemory', { contactId })).conflict, null)
   }
-  console.log('46 IPC, announcement, group files, PNG 200, forged/expired 404, trace/diff rejection, NOT_INSTALLED')
+  console.log('Phase 2 announcement, group files, PNG 200, forged/expired 404, trace/diff rejection, NOT_INSTALLED')
 }
 
+const called = new Set()
 app.once('web-contents-created', (_, web) => {
   // Count only the kind of read, without retaining IPC payloads or replacing responses.
   const handle = web.ipc.handle.bind(web.ipc)
   web.ipc.handle = (channel, listener) => {
-    if (channel !== 'announcement.read') return handle(channel, listener)
     return handle(channel, (event, ...args) => {
-      announcementReads.push(args[0]?.seenRev === undefined ? 'content' : 'receipt')
+      if (channel !== 'yxin:unsubscribe') called.add(channel)
+      if (channel === 'announcement.read') announcementReads.push(args[0]?.seenRev === undefined ? 'content' : 'receipt')
       return listener(event, ...args)
     })
   }
@@ -345,6 +346,17 @@ app.once('web-contents-created', (_, web) => {
     try {
       await until('ready-to-show', () => BrowserWindow.fromWebContents(web)?.isVisible())
       await focus(web)
+      const { see, button } = controls(web)
+      if (phase === 'create') {
+        await see(`document.querySelector('[aria-label="首次启动引导"]')?.innerText.includes('欢迎使用 Y信')`)
+        await until('static scan', async () => (await caller(web)('onboarding.read')).scan.status === 'done')
+        const scan = await caller(web)('onboarding.detectCli', {}, true)
+        assert.equal(scan.items.length, 3)
+        await button('先进入主界面')
+      }
+      await see(`!!document.querySelector('[aria-label="主导航栏"]')`)
+      assert.equal((await caller(web)('onboarding.read')).required, false)
+      if (phase === 'create') await authorize(web)
       const result = await web.executeJavaScript('(' + exercise.toString() + ')(' + JSON.stringify(phase) + ')')
       assert.deepEqual(result, { engines: ['codex', 'antigravity', 'claude-code'], auth: ['unknown', 'unknown', 'unknown'],
         groups: ['开发'], member: '老张', memory: { rev: 2, conflict: null, memory: '独立记忆\n' }, presets: 6 })
@@ -353,6 +365,7 @@ app.once('web-contents-created', (_, web) => {
       assert.deepEqual(win.getWindowButtonPosition(), { x: 6, y: 12 })
       await checkCopy(web)
       await phaseTwo(web, phase)
+      await phaseThree(web)
       win.setSize(820, 540)
       const fits = await web.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() =>
         requestAnimationFrame(() => {
@@ -361,6 +374,7 @@ app.once('web-contents-created', (_, web) => {
         })))`)
       assert.ok(fits, 'minimum window size must fit all three columns')
       assert.equal(errors, 0)
+      console.log('Channels ' + JSON.stringify([...called]))
       console.log('Yxin production window passed', phase, 'PNG presets', result.presets, 'clipboard write passed, console errors', errors)
       app.quit()
     } catch (error) { console.error(error); app.exit(1) }
@@ -368,3 +382,111 @@ app.once('web-contents-created', (_, web) => {
 })
 process.on('unhandledRejection', error => { console.error(error); app.exit(1) })
 require('../out/main/index.cjs')
+
+async function phaseThree(web) {
+  const invoke = caller(web)
+  for (const control of ['minimize', 'toggleMaximize', 'close'])
+    await invoke('window.' + control, undefined, true, true) // macOS uses system controls
+  const renderer = controls(web)
+  assert.ok(await renderer.js(`(async () => {
+    window.menuEvents = []
+    const sub = await window.yxin.app.onMenuAction(action => window.menuEvents.push(action))
+    window.stopMenu = sub.data
+    return sub.ok
+  })()`))
+  Menu.getApplicationMenu().getMenuItemById('recheck-services').click()
+  await renderer.see("window.menuEvents.join() === 'recheck-services'")
+  await renderer.js('window.stopMenu()')
+  const remove = async (endpointId, disposition) => {
+    const review = await invoke('endpoint.inspectDelete', { endpointId })
+    assert.equal(review.disposition, disposition)
+    assert.equal(review.affectedCount, disposition === 'archive' ? 1 : 0)
+    const result = await invoke('endpoint.deleteApi', { endpointId, disposition,
+      reviewId: review.reviewId, expectedRev: review.rev }, true)
+    assert.equal(result.cleanup, 'done')
+  }
+  const contact = (endpointId, displayName, sortKey) => invoke('contacts.apply', {
+    op: 'create', expectedRev: 0, value: { endpointId, displayName, groupId: null, sortKey,
+      avatarAssetId: null, instructions: '只读问答' },
+  }, true)
+  const create = async value => (await invoke('endpoint.apply', { op: 'create', expectedRev: 0, value }, true)).endpoint
+  const credentialDir = join(process.env.YXIN_DATA_DIR, 'credentials')
+  assert.ok(await safeStorage.isAsyncEncryptionAvailable())
+  const cipher = async () => {
+    const names = readdirSync(credentialDir)
+    assert.equal(names.length, 1)
+    const bytes = readFileSync(join(credentialDir, names[0]))
+    const { key } = JSON.parse((await safeStorage.decryptStringAsync(bytes)).result)
+    assert.ok(!bytes.includes(key))
+    return key
+  }
+  if (phase === 'create') {
+    const value = { label: '加密示例', apiProtocol: 'openai-compatible', apiPreset: 'custom',
+      apiBase: 'https://api.example.com/v1', model: 'fixture', access: 'https-key',
+      secret: { op: 'replace', key: randomUUID() } }
+    const first = await create(value)
+    assert.ok(first.hasKey && (await cipher()) === value.secret.key && !JSON.stringify(first).includes(value.secret.key))
+    const key = randomUUID()
+    const { endpoint } = await invoke('endpoint.apply', { op: 'update', id: first.id, expectedRev: first.rev,
+      value: { ...value, secret: { op: 'replace', key } } }, true)
+    assert.ok((await cipher()) === key && endpoint.secretPreview === '…' + key.slice(-4))
+    const projection = JSON.stringify([endpoint, await invoke('endpoint.listApi'), await invoke('snapshot', {})])
+    assert.ok(!projection.includes(key) && !projection.includes('credentialRef'))
+    await contact(endpoint.id, '加密好友', 201)
+
+    let gets = 0, posts = 0
+    const server = createServer(async (req, res) => {
+      assert.equal(req.headers.authorization, undefined)
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        gets++
+        return res.end('{"data":[{"id":"fixture"}]}')
+      }
+      assert.equal(req.url, '/v1/chat/completions')
+      assert.equal(req.method, 'POST')
+      let body = ''
+      for await (const bytes of req) body += bytes
+      assert.equal(JSON.parse(body).stream, true)
+      posts++
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: {"choices":[{"delta":{"content":"离线"}}]}\n\n')
+      res.end('data: {"choices":[{"delta":{"content":"回复"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const base = { ...value, access: 'loopback-none', secret: { op: 'none' },
+        apiBase: 'http://127.0.0.1:' + server.address().port + '/v1' }
+      await remove((await create({ ...base, label: '未绑定' })).id, 'delete')
+      const local = await create({ ...base, label: '回环测试' })
+      const check = await invoke('endpoint.testApi', { endpointId: local.id, configRev: local.configRev }, true)
+      assert.equal(check.status, 'metadata_ok')
+      assert.deepEqual([gets, posts], [1, 0])
+      const role = await contact(local.id, '本机好友', 202)
+      const chat = await invoke('conversation.apply', { op: 'create', expectedRev: 0,
+        value: { kind: 'dm', contactId: role.id } })
+      const chatId = chat.id
+      const accepted = await invoke('message.send', { chatId, expectedRev: chat.rev, clientMsgId: randomUUID(),
+        parts: [{ kind: 'text', text: '只读' }] }, true)
+      await until('stream response', async () => {
+        const timeline = (await invoke('snapshot', { chatId })).timeline
+        const reply = timeline.messages.find(m => m.id === accepted.targets[0].replyId)
+        assert.notEqual(reply?.state, 'failed')
+        return reply?.state === 'complete' && reply.parts[0].text === '离线回复'
+      })
+      assert.equal(posts, 1)
+      const last = (await invoke('snapshot', { chatId, limit: 1 })).timeline
+      assert.equal((await invoke('messages.listBefore', { chatId, beforeMsgSeq: last.oldestLoadedMsgSeq })).messages.length, 1)
+      const denied = await renderer.js('window.yxin.messages.loadAround(' + JSON.stringify({ chatId, targetMsgSeq: 1 }) + ')')
+      assert.equal(denied.error.code, 'QUOTE_UNAVAILABLE')
+      await remove(local.id, 'archive')
+      console.log('Loopback GET 1 POST 1 streamed, unbound delete and linked archive passed')
+    } finally { server.closeAllConnections(); server.close() }
+  } else {
+    const [remote] = await invoke('endpoint.listApi')
+    const key = await cipher()
+    assert.ok(remote.secretPreview === '…' + key.slice(-4) && !JSON.stringify(remote).includes(key))
+    await remove(remote.id, 'archive')
+    assert.deepEqual(readdirSync(credentialDir), [])
+    assert.equal((await invoke('snapshot', {})).contacts.filter(c => c.endpointRemoved).length, 2)
+  }
+  console.log('Keychain verified', phase)
+}

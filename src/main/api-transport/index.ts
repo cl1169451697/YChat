@@ -7,7 +7,8 @@ import { chunks, consume } from './stream'
 
 export { validateBase }
 export type Target = ApiConfig & { resolveKey?: () => Promise<string> }
-type Chat = { input: readonly Message[]; onText: (value: string) => Promise<void> }
+export type DeliveryHooks = { beforePost(): void; received(): void }
+type Chat = { hooks?: DeliveryHooks; input: readonly Message[]; onText: (value: string) => Promise<void> }
 
 async function body(response: IncomingMessage) {
   let result = ''
@@ -51,6 +52,7 @@ async function run<T>(target: Target, parent: AbortSignal, chat: Chat | null,
     ensure(!pinned.destroyed, Code.NETWORK_ERROR)
     // HTTP framing on the already authenticated socket. This agent cannot dial,
     // pool across origins, use a proxy, follow a redirect or replay a POST.
+    chat?.hooks?.beforePost()
     agent.createConnection = () => pinned
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({ agent, host: url.hostname, port: pinned.remotePort, path, signal,
@@ -78,7 +80,7 @@ async function run<T>(target: Target, parent: AbortSignal, chat: Chat | null,
     ensure(!response.headers['content-encoding'] || response.headers['content-encoding'] === 'identity')
     if (chat) {
       ensure(/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? ''))
-      await consume(response, config.apiProtocol, key, chat.onText, signal)
+      await consume(response, config.apiProtocol, key, chat.onText, signal, chat.hooks?.received)
     } else {
       const raw = await body(response)
       const detail = json(raw).error
@@ -112,6 +114,6 @@ export function probeMetadata(target: Target, signal: AbortSignal): Promise<Resu
 }
 
 export function streamChat(target: Target, input: readonly Message[], signal: AbortSignal,
-                           onText: (text: string) => Promise<void>): Promise<Result<void>> {
-  return run(target, signal, { input, onText }, () => undefined)
+                           onText: (text: string) => Promise<void>, hooks?: DeliveryHooks): Promise<Result<void>> {
+  return run(target, signal, { input, onText, ...(hooks && { hooks }) }, () => undefined)
 }

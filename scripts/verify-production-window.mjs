@@ -73,6 +73,7 @@ async function prepareHistory() {
 
 try {
   mkdirSync(join(dir, 'project'))
+  const called = new Set()
   for (const phase of ['create', 'reopen']) {
     if (phase === 'reopen') {
       await prepareHistory()
@@ -90,9 +91,12 @@ try {
     if (result.stdout) process.stdout.write(result.stdout)
     if (result.error) throw result.error
     assert.equal(result.status, 0, phase + ' exit ' + result.status + ', signal ' + result.signal)
-    assert.match(result.stdout, /Clipboard restored/)
+    assert.match(result.stdout, /Clipboard restored byte-for-byte/)
+    for (const channel of JSON.parse(/^Channels (.+)$/m.exec(result.stdout)[1])) called.add(channel)
     assert.match(result.stdout, /Yxin production window passed (create|reopen) PNG presets 6 clipboard write passed, console errors 0/)
-    assert.match(result.stdout, /46 IPC.*PNG 200.*404.*NOT_INSTALLED/)
+    assert.match(result.stdout, /Phase 2.*PNG 200.*404.*NOT_INSTALLED/)
+    assert.match(result.stdout, /Keychain verified/)
+    if (phase === 'create') assert.match(result.stdout, /Loopback GET 1 POST 1 streamed/)
     if (phase === 'reopen') {
       assert.match(result.stdout, /Stop review and workspace unlock passed/)
       assert.match(result.stdout, /trace, diff and rollback passed/)
@@ -100,9 +104,12 @@ try {
     assert.deepEqual(readdirSync(join(dir, 'project')), [])
     assert.doesNotMatch(result.stderr, /Uncaught|UnhandledPromiseRejection|CONSOLE.*ERROR/i)
     assert.ok(existsSync(join(data, 'yxin.sqlite')))
-    const [id] = readdirSync(join(data, 'contacts'))
-    assert.equal(readFileSync(join(data, 'contacts', id, 'memory.md'), 'utf8'), '独立记忆\n')
+    const memories = readdirSync(join(data, 'contacts')).map(id =>
+      readFileSync(join(data, 'contacts', id, 'memory.md'), 'utf8'))
+    assert.equal(memories.filter(m => m === '独立记忆\n').length, 1)
   }
+  assert.equal(called.size, 46)
+  console.log('46 IPC calls observed across two production launches')
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

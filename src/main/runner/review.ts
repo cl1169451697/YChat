@@ -68,7 +68,7 @@ export class StopReviewService {
     return s.get<Target>(`SELECT r.id run_id,r.chat_id,r.generation,r.rev,r.fence,d.workspace_id,d.mode,d.binding_rev,
       w.physical_key,w.display_path,l.rev lease_rev,m.author_name contact_name,
       CASE e.provider WHEN 'claude-code' THEN 'Claude Code' WHEN 'codex' THEN 'Codex'
-        WHEN 'antigravity' THEN 'Antigravity' END provider_label,
+        WHEN 'antigravity' THEN 'Antigravity' WHEN 'api' THEN 'API' END provider_label,
       (SELECT max(at) FROM events WHERE run_id=r.id AND kind='run.state') interrupted_at,
       x.baseline_hash,a.evidence FROM runs r JOIN dispatches d ON d.id=r.dispatch_id
       JOIN conversations c ON c.id=r.chat_id JOIN sessions t ON t.id=r.session_id

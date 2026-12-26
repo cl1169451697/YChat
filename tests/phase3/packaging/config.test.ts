@@ -21,7 +21,9 @@ it('ships original multi-scale native icons and architecture-specific targets', 
 })
 it('requires both native workflows, without an automatic release', () => {
   const workflow=readFileSync('.github/workflows/release.yml','utf8')
-  expect(workflow).toContain('macos-14')
+  expect(workflow).toContain('runs-on: macos-15')
+  expect(workflow).toContain('needs: mac')
+  expect(workflow).toContain('tests/e2e/stage3.test.ts')
   expect(workflow).toContain('windows-latest')
   expect(workflow).not.toMatch(/contents: write|gh release|--publish always/)
   for (const gate of ['npm ci','npm run typecheck','npm test','npm run verify:electron-sqlite','npm run build\n','node scripts/packaging/smoke.mjs','actions/upload-artifact'])

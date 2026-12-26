@@ -98,7 +98,8 @@ function addSamples(s: YxinStore, docs: DocumentStore, endpoint: () => string): 
 }
 
 const started = new WeakSet<YxinStore>()
-export function createOnboarding(s: YxinStore, docs: DocumentStore, win: DataWindow, detect: DetectCli) {
+export function createOnboarding(s: YxinStore, docs: DocumentStore, win: DataWindow, detect: DetectCli,
+  verified?: (id: string) => EndpointHealth | undefined) {
   const guard = windowGuard(s, win)
   let scan: Scan = { status: 'idle', items: [] }
   let pending: Promise<Result<Scan>> | undefined
@@ -109,6 +110,13 @@ export function createOnboarding(s: YxinStore, docs: DocumentStore, win: DataWin
       'SELECT onboarding_completed_at completed_at,onboarding_version version FROM app_state WHERE singleton=1')
     const endpoints = cliViews(s)
     const items = scan.items.filter(h => endpoints.some(e => e.id === h.endpointId && e.configRev === h.configRev))
+    for (const endpoint of endpoints) {
+      const checked = verified?.(endpoint.id)
+      if (!checked || checked.configRev !== endpoint.configRev) continue
+      const i = items.findIndex(item => item.endpointId === endpoint.id)
+      if (i >= 0) items[i] = checked
+      else if (endpoint.model === 'default') items.push(checked)
+    }
     return { ...row, required: needed, scan: { status: scan.status, items: structuredClone(items) } }
   }
   const read = () => result(() => s.write(state))
@@ -181,7 +189,8 @@ export function createOnboarding(s: YxinStore, docs: DocumentStore, win: DataWin
         if (!samplesNeeded) return { completed: true }
         return addSamples(s, docs, () => {
           guard()
-          const ready = cliViews(s).find(e => scan.items.some(h =>
+          const { items } = state().scan
+          const ready = cliViews(s).find(e => items.some(h =>
             h.endpointId === e.id && h.configRev === e.configRev && cliReady(s.now(), h)))
           check(ready, ErrorCode.ENDPOINT_UNAVAILABLE)
           return ready.id
@@ -197,5 +206,5 @@ export function createOnboarding(s: YxinStore, docs: DocumentStore, win: DataWin
     started.add(s)
     return start()
   }
-  return { onboarding, state, onReady }
+  return { onboarding, state, onReady, recheck: start }
 }

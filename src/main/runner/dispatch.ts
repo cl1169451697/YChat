@@ -1,3 +1,4 @@
+import { deliverApi, type ApiDispatch } from './api'
 import { randomUUID } from 'node:crypto'
 import { StopReviewService, type StopWindow } from './review'
 import { attachmentReader, projected, targets } from './inputs'
@@ -37,6 +38,7 @@ export interface Trigger {
 }
 
 export interface DispatchWindow {
+  api?: ApiDispatch
   epoch?: string
   disclose?(input: Trigger & { name: string; files: PathRequest[]; dirty: string[]; provider: Engine; displayPath: string }): Promise<boolean>
   live(): boolean
@@ -64,6 +66,7 @@ export class DispatchQueue {
   private readonly proofs: ExitProofs
   private retry?: NodeJS.Timeout
   private readonly active = new Map<string, Active>()
+  private readonly streams = new Map<string, AbortController>()
   private readonly pending = new Map<string, Batch>()
   private readonly tasks = new Set<Promise<void>>()
   private readonly detach: () => void
@@ -134,7 +137,8 @@ export class DispatchQueue {
     verify(1000)
     this.detach = data.onStop(key => {
       const active = this.active.get(key.runId)
-      if (active) void active.supervisor.cancelRun(key.runId, key.generation)
+      if (this.streams.has(key.runId)) this.streams.get(key.runId)!.abort()
+      else if (active) void active.supervisor.cancelRun(key.runId, key.generation)
       else this.locks.withdraw(key)
     })
   }
@@ -191,7 +195,7 @@ export class DispatchQueue {
         for (const [id, batch] of this.pending) {
           if (this.closing) break
           try {
-            const tickets = await this.data.ledger.claim(id)
+            const tickets = await this.data.ledger.claim(id, batch.window.api?.apiLease)
             this.pending.delete(id)
             if (tickets.length) this.track(this.startBatch(tickets, id, batch.window))
           } catch (error) {
@@ -281,8 +285,27 @@ export class DispatchQueue {
       this.wake()
     }
     try {
-      const { d, session } = guard(s, ticket, 'starting')
+      const { d, session } = guard(s, ticket, 'starting', window.api?.apiLease)
       authorized(!this.closing && window.live())
+      if (s.get("SELECT 1 FROM endpoints WHERE id=? AND provider='api'", session.endpointId)) {
+        authorized(window.api)
+        const cancel = new AbortController()
+        this.streams.set(runId, cancel)
+        try {
+          await deliverApi(this.data, ticket, window.api, cancel, { ...budget, ...this.options.budget },
+            project?.evidence ?? null, () => {
+              authorized(!this.closing && window.live())
+              if (!project) return
+              this.access.bound(project.workspace.id).identity.exclude(this.blockedKeys())
+              check(this.snapshots.unchanged(project.workspace, project.base), ErrorCode.BASE_CHANGED)
+            })
+        } finally { this.streams.delete(runId) }
+        if (project && currentRun(s, runId, generation).state === 'reconciling') {
+          this.locks.block(project.lease)
+          this.wake()
+        } else cleanup()
+        return
+      }
       const endpoint = this.data.endpoints.endpoint(session.endpointId)
       box = this.host.isolate(endpoint, project?.workspace.canonicalPath)
       const { permit } = box
@@ -530,6 +553,7 @@ export class DispatchQueue {
 
   async dispose() {
     this.closing = true
+    for (const stream of this.streams.values()) stream.abort()
     clearTimeout(this.retry)
     await Promise.all([...this.active.values()].map(item => item.supervisor.dispose()))
     while (this.tasks.size) await Promise.allSettled([...this.tasks])

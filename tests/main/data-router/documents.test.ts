@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, ftruncateSync, linkSync, openSync, readdirSync, readFileSync, renameSync,
   symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
 import { providers, YxinStore, type PublishPoint } from '@main/storage'
 import type { ContactInput, ContactView } from '@shared/contracts'
@@ -27,7 +27,7 @@ it('keeps three stable endpoints, scoped health, disk WAL and one owner over res
   expect(f.s.get('PRAGMA foreign_keys')).toEqual({ foreignKeys: 1 })
   expect(f.s.get('PRAGMA busy_timeout')).toEqual({ timeout: 5000 })
   expect((await f.snapshot()).health[0]).toEqual(health)
-  await f.data.endpoints.configure(endpointId, 2, '/mock/other')
+  await f.data.endpoints.configure(endpointId, 2, resolve('/mock/other'))
   await expect(f.data.endpoints.record(health)).rejects.toMatchObject({ detail: { code: 'REV_CONFLICT' } })
   expect((await f.snapshot()).health[0]?.checkedAt).toBeNull()
   await f.data.close()

@@ -166,6 +166,40 @@ export function nativeWindow(win: BrowserWindow): NativeWindow {
       until = 0
       return allowed && !probes.size
     },
+    confirmApi({ chat, targets, services, files, quoteId, announcementRev, parts }) {
+      return decide(win, '确认本轮 API 发送？', [
+        plain(chat.title) + ' · 共 ' + services.length + ' 次 API 请求，可能按量计费。取消不保证停止计费。',
+        ...targets.map(t => {
+          const e = services.find(v => v.id === t.endpointId)
+          return plain(t.displayName) + ' · ' + (e ? [
+            e.billingKind === 'api_payg' ? 'API · 按量' : '本地模型', plain(e.label), e.apiProtocol,
+            plain(e.model), plain(e.apiBase),
+          ].join(' · ') : '本机订阅')
+        }),
+        '只读发送本轮内容、对应人设和记忆、可见历史摘要' +
+          (quoteId ? '、引用' : '') + (announcementRev ? '、群公告' : '') + '。项目文件另行确认。',
+        ...files.map(f => plain(f.name) + ' · ' + f.bytes + ' 字节 · ' + f.sha256),
+        plain(parts.map(p => p.kind === 'mention' ? '' : p.text).join(' ')).slice(0, 240),
+      ], '确认发送')
+    },
+    confirmEvidence(name, base, files) {
+      return decide(win, '允许向 API 发送以下只读文件内容？',
+        [plain(name), plain(base), ...files.map(f => plain(f.path) + ' · ' + f.sha256)], '发送本次内容')
+    },
+    confirmService(from, to) {
+      return decide(win, '确认更换好友服务？', [
+        plain(from?.label ?? '服务已移除') + ' → ' + plain(to.label),
+        to.provider === 'api' ? plain(to.apiBase) + ' · ' + plain(to.model) +
+          (to.billingKind === 'api_payg' ? ' · API 按量计费' : ' · 本地模型') : '本机订阅',
+        '后续发送将使用新服务，可能包含已有对话和记忆。',
+      ], '确认更换')
+    },
+    confirmDelete(review, label) {
+      return decide(win, '确认移除 API 服务？', [plain(label),
+        review.disposition === 'archive' ? '服务将归档，保留联系人和历史。' : '服务将删除。',
+        '影响 ' + review.affectedCount + ' 位好友。', ...review.affectedContacts.map(c => plain(c.displayName)),
+      ], '确认移除')
+    },
     async pickDirectory() {
       const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
       return picked.canceled ? null : picked.filePaths[0] ?? null

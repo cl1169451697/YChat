@@ -21,6 +21,10 @@ function seedLegacy(root) {
     db.exec('PRAGMA foreign_keys=ON')
     db.exec(sql('003_phase2'))
     db.exec("INSERT INTO assets VALUES('offline',hex(zeroblob(32)),'text/plain',1,x'61')")
+    db.exec(`INSERT INTO workspaces(id,canonical_path,display_path,physical_key,grant_ref)
+      VALUES('00000000-0000-4000-8000-000000000080','offline','fixture','offline','offline');
+      INSERT INTO conversations(id,kind,title,workspace_id)
+      VALUES('00000000-0000-4000-8000-000000000081','project','fixture','00000000-0000-4000-8000-000000000080')`)
     assert.equal(db.prepare('PRAGMA user_version').get().user_version,3)
   } finally { db.close() }
 }
@@ -83,6 +87,8 @@ async function launch(binary, name, legacy=false) {
       isolated: typeof require==='undefined' && typeof process==='undefined'}))()`)
     assert(value?.isolated && value.info.ok && value.info.data.packaged &&
       value.info.data.platform===process.platform,'Packaged preload or window verification failed')
+    const state=await evaluate('(async () => (await window.yxin.onboarding.read()).data.required)()')
+    assert.equal(state,!legacy)
     const db=new DatabaseSync(join(root,'yxin.sqlite'),{readOnly:true,allowExtension:false})
     try {
       assert.equal(db.prepare('PRAGMA user_version').get().user_version,4)
@@ -100,8 +106,18 @@ async function launch(binary, name, legacy=false) {
     } finally { db.close() }
     assert(!failed)
     console.log(name,'production URL, sandbox, preload, packaged platform and SQLite v4 WAL OK')
-    ws.send(JSON.stringify({id:++id,method:'Browser.close'}))
-    await Promise.race([exit,delay(2000)])
+    ws.send(JSON.stringify({id:++id,method:'Page.close'}))
+    const outcome=await Promise.race([exit,delay(10000, null, {ref:false})])
+    assert.deepEqual(outcome,[0,null], 'Packaged process must exit cleanly')
+    if (mac) {
+      for (let i=0; i<50; i++) {
+        const list=execFileSync('/bin/ps',['-axo','command='],{encoding:'utf8',maxBuffer:32*1024*1024})
+        if (!list.includes(temp)) break
+        assert(i < 49, 'Packaged process remains')
+        await delay(100)
+      }
+    }
+    console.log(name,'onboarding',state,'exit 0',mac ? 'no remaining processes' : '')
   } finally {
     ws?.close()
     if (child.exitCode===null && !child.signalCode) child.kill()

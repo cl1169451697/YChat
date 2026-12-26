@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
 import { onTestFinished, vi } from 'vitest'
 import { YxinData, type StoreOptions, type WindowPorts } from '@main/storage'
 import type { Ticket } from '@main/conversations'
@@ -23,7 +23,7 @@ export async function ok<T>(promise: Promise<Result<T>>) {
 export function fixture(options: StoreOptions = {}, ports: WindowPorts = {}) {
   const root = mkdtempSync(join(tmpdir(), 'yxin-data-'))
   let data = new YxinData(root, options)
-  const grant = { canonicalPath: '/mock/project', physicalKey: 'disk:42', displayPath: '…/project', grantRef: randomUUID() }
+  const grant = { canonicalPath: resolvePath('/mock/project'), physicalKey: 'disk:42', displayPath: '…/project', grantRef: randomUUID() }
   const open = () => data.window({ redeem: async () => grant, ...ports })
   let win = open()
   onTestFinished(async () => {
@@ -42,7 +42,7 @@ export function fixture(options: StoreOptions = {}, ports: WindowPorts = {}) {
       win = open()
     },
     async ready() {
-      const e = await data.endpoints.configure(endpointId, 1, '/mock/bin/codex')
+      const e = await data.endpoints.configure(endpointId, 1, resolvePath('/mock/bin/codex'))
       return data.endpoints.record({ endpointId, configRev: e.configRev, cli: 'present', auth: 'verified',
         protocol: 'ok', checkedAt: 100, version: 'mock', capabilities: ['read', 'write', 'stream', 'cancel'] })
     },

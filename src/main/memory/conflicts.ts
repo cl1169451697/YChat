@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { linkSync, lstatSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { ErrorCode, isId, type Additions, type MemoryRead, type Persona } from '@shared/contracts'
 import { invalidate } from '../conversations/run-state'
 import { request, validPayload } from '../ipc/requests'
@@ -25,7 +25,7 @@ function bytesText(data: Buffer) {
 
 function versionDir(docs: DocumentStore, row: { docId: string; version: number; relativePath: string }) {
   const nonce = row.relativePath.split('/')[2]
-  stale(isId(nonce) && row.relativePath === join('versions', row.docId, nonce, row.version + '-memory.md'))
+  stale(isId(nonce) && row.relativePath === posix.join('versions', row.docId, nonce, row.version + '-memory.md'))
   return docs.dir('versions', row.docId, nonce)
 }
 

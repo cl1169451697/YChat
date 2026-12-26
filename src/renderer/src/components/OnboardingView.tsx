@@ -23,6 +23,7 @@ type OnboardingViewProps = {
   detecting: boolean
   completing: boolean
   errorMessage: string | null
+  onCheck?: (endpoint: CliView) => Promise<void>
   onDetectCli: () => Promise<void>
   onComplete: (mode: 'enter' | 'enter_with_samples' | 'skip') => Promise<void>
   onOpenAddApi: () => void
@@ -38,6 +39,7 @@ export function OnboardingView({
   detecting,
   completing,
   errorMessage,
+  onCheck,
   onDetectCli,
   onComplete,
   onOpenAddApi,
@@ -196,6 +198,11 @@ export function OnboardingView({
                     {clickable && isExpanded && helpLine && (
                       <div className="px-[14px] pb-2.5 text-[12px] text-[#6E6E70] leading-[1.5]">
                         {helpLine}
+                        {h?.cli === 'present' && onCheck && (
+                          <button type="button" className="ml-2 text-[#06994C]" onClick={() => void onCheck(ep)}>
+                            验证登录与协议
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

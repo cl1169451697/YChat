@@ -11,6 +11,7 @@ import { patch } from './project'
 
 it('journals all preimages, publishes under one native approval, and restores bytes and mode with new fences', async () => {
   const p = await patch()
+  const originalMode = statSync(join(p.dir, 'b.ts')).mode & 0o777
   const ref = await p.publish()
   expect(p.review).toHaveBeenCalledTimes(1)
   expect(diffSummary(p.s, p.key.runId)).toMatchObject({ state: 'applied', fileCount: 3, added: 3, deleted: 2, canRollback: true })
@@ -27,7 +28,7 @@ it('journals all preimages, publishes under one native approval, and restores by
   expect(p.confirmRollback).toHaveBeenCalledTimes(1)
   expect(existsSync(join(p.dir, 'a.md'))).toBe(false)
   expect(readFileSync(join(p.dir, 'b.ts'), 'utf8')).toBe('one\r\ntwo\r\n')
-  expect(statSync(join(p.dir, 'b.ts')).mode & 0o777).toBe(0o640)
+  expect(statSync(join(p.dir, 'b.ts')).mode & 0o777).toBe(originalMode)
   expect(readFileSync(join(p.dir, 'c.md'), 'utf8')).toBe('末行')
   expect(p.s.all('SELECT fence,stage FROM rollbacks ORDER BY fence')).toEqual([
     { fence: 2, stage: 'prechecked' }, { fence: 3, stage: 'rolled_back' }])
@@ -98,7 +99,7 @@ it('withholds paths and frozen bytes of historical sensitive files even when the
 
 it('rejects symlink escape before approval and never installs another item', async () => {
   const p = await patch()
-  symlinkSync(p.s.root, join(p.dir, 'link'))
+  symlinkSync(p.s.root, join(p.dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
   p.scope.files[0]!.path = p.proposal.files[0]!.path = 'link/a.md'
   await expect(p.apply()).rejects.toThrow()
   expect(p.review).not.toHaveBeenCalled()

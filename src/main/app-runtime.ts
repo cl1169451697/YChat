@@ -1,8 +1,15 @@
-import { ErrorCode, type ApiV2, type AttachmentTicket, type Engine, type EndpointHealth, type Result } from '@shared/contracts'
+import { ErrorCode, type Accepted, type ApiV3, type DeleteReview, type MenuAction, type EndpointViewV3,
+  type AttachmentTicket, type Engine, type EndpointHealth, type Result } from '@shared/contracts'
 import { DriverError } from './drivers'
 import { LocalEngines, type EngineHost } from './drivers/local'
 import { request } from './ipc/requests'
-import { extendServices } from './ipc/phase3'
+import { phase3Stubs } from './ipc/phase3'
+import { createApiEndpoints } from './api-endpoints'
+import { validateBase, probeMetadata } from './api-transport'
+import { createHistory, type ApiAdmission } from './conversations'
+import { CredentialVault } from './credentials'
+import { createOnboarding, type DetectCli } from './onboarding'
+import { createDetectCli } from './platform'
 import { failure } from './ipc/services'
 import type { StopWindow } from './runner/review'
 import type { RollbackWindow } from './security'
@@ -13,6 +20,10 @@ import { authorized, check, fail, parse, result, YxinData, type WindowPorts } fr
 
 export interface NativeWindow extends DirectoryPort, Pick<DispatchWindow, 'approval'>,
   Pick<WindowPorts, 'decoder' | 'attachmentDecoder'> {
+  confirmDelete?(review: DeleteReview, label: string): Promise<boolean>
+  confirmService?(from: EndpointViewV3 | null, to: EndpointViewV3): Promise<boolean>
+  confirmApi?(scope: Parameters<ApiAdmission['review']>[0]): Promise<boolean>
+  confirmEvidence?(name: string, base: string, files: { path: string; sha256: string }[]): Promise<boolean>
   pickImage: NonNullable<WindowPorts['pickImage']>
   pickAttachment: NonNullable<WindowPorts['pickAttachment']>
   saveAttachment: NonNullable<WindowPorts['saveAttachment']>
@@ -24,6 +35,8 @@ export interface NativeWindow extends DirectoryPort, Pick<DispatchWindow, 'appro
 
 export class AppRuntime {
   readonly data: YxinData
+  readonly vault: CredentialVault
+  private readonly detect: DetectCli
   private readonly access: WorkspaceAccess
   private readonly queue: DispatchQueue
   private readonly host: EngineHost
@@ -33,8 +46,15 @@ export class AppRuntime {
   private closing?: Promise<void>
   private nextEpoch = 0
 
-  constructor(root: string, options: ExecutionOptions & { host?: EngineHost } = {}) {
+  constructor(root: string, options: ExecutionOptions & {
+    host?: EngineHost; vault?: (store: YxinData['store']) => CredentialVault; detectCli?: DetectCli
+  } = {}) {
     this.data = new YxinData(root)
+    const { store, endpoints } = this.data
+    this.vault = options.vault?.(store) ?? new CredentialVault(store, undefined)
+    this.detect = options.detectCli ?? createDetectCli(() => store.all<{ id: string }>(
+      "SELECT id FROM endpoints WHERE provider IN ('codex','antigravity','claude-code') AND model='default'")
+      .map(e => endpoints.endpoint(e.id)))
     this.host = options.host ?? new LocalEngines(this.data.store.root)
     this.access = new WorkspaceAccess(this.data)
     this.queue = new DispatchQueue(this.data, this.access, this.host, {
@@ -97,7 +117,34 @@ export class AppRuntime {
       confirmStop: review => port.confirmStop(review),
     })
     const s = this.data.store
+    const controller = new AbortController()
+    const cliFresh = (h: EndpointHealth) => this.fresh(h)
+    const doc = { localUser: s.localUser, live, gesture, signal: controller.signal, epoch: () => epoch, cliFresh }
+    const { documents, endpoints } = this.data
+    const o = createOnboarding(s, documents, doc, this.detect, id => {
+      const h = this.checked.get(id)
+      return h && this.fresh(h) ? h : undefined
+    })
+    const a = createApiEndpoints(s, endpoints, this.vault, {
+      ...doc, validateBase, probeMetadata,
+      confirmDelete: async review => {
+        const target = a.list().find(e => e.id === review.endpointId)
+        return !!target && await port.confirmDelete?.(review, target.label) === true
+      },
+    })
+    // A receipt returned by a duplicate clientMsgId has no new authority.
+    const grants = new WeakMap<Accepted, () => boolean>()
     const win = this.data.window({
+      admission: {
+        readyApi: a.readyApi,
+        review: async scope => {
+          if (!scope.files.length) authorized(gesture())
+          const deadline = performance.now() + 60_000
+          authorized(await port.confirmApi?.(scope))
+          return () => live() && performance.now() < deadline
+        },
+        committed: (accepted, grant) => grants.set(accepted, grant),
+      },
       phase2: true, verifyStop: engine.run.verifyStop, visible: live, epoch: () => epoch, activeChat: () => activeChat,
       pickAttachment: kind => { authorized(gesture()); return port.pickAttachment(kind) },
       saveAttachment: name => { authorized(gesture()); return port.saveAttachment(name) },
@@ -127,6 +174,11 @@ export class AppRuntime {
         if (chat.workspaceId) check(!s.get("SELECT 1 FROM root_locks WHERE workspace_id=? AND lock_state='blocked'",
           chat.workspaceId), ErrorCode.LOCK_CONFLICT, '该目录仍在核实中。')
         for (const { endpointId, configRev } of targets) {
+          if (s.get("SELECT 1 FROM endpoints WHERE id=? AND provider='api'", endpointId)) {
+            authorized(!write)
+            a.readyApi(endpointId, configRev)
+            continue
+          }
           const h = this.checked.get(endpointId)
           check(h && this.fresh(h) && h.configRev === configRev && h.auth === 'verified' && h.protocol === 'ok' &&
             h.cli === 'present' && h.capabilities.includes(write ? 'write' : 'read'),
@@ -135,14 +187,34 @@ export class AppRuntime {
       },
     })
     const history = new Set<string>()
-    const api: ApiV2 = {
-      ...win.api, directory: directories.directory,
+    const h = createHistory(s, documents, endpoints, {
+      ...doc, state: o.state, list: a.list, visible: live,
+      selectChat: id => { history.clear(); activeChat = id; win.selectChat(id) },
+      grantAvatar: id => history.add(id),
+    })
+    const listeners = new Set<(action: MenuAction) => void>()
+    const menu = (action: MenuAction) => {
+      if (!live()) return
+      if (action === 'recheck-services') void o.recheck()
+      for (const listener of listeners) listener(action)
+    }
+    const { app, window } = phase3Stubs()
+    const api: ApiV3 = {
+      onboarding: o.onboarding, window,
+      app: { ...app, onMenuAction: listener => result(() => {
+        authorized(live())
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      }) },
+      ...win.api, ...h, directory: directories.directory,
       diff: engine.diff, workspace: engine.workspace,
       announcement: { ...win.api.announcement, update: guarded(win.api.announcement.update) },
       groupFile: { ...win.api.groupFile, apply: guarded(win.api.groupFile.apply) },
-      contacts: { ...win.api.contacts, decideSuggestion: guarded(win.api.contacts.decideSuggestion),
+      contacts: { ...win.api.contacts,
+        apply: win.contacts.applyV3(doc, a.list, async (from, to) => await port.confirmService?.(from, to) === true),
+        decideSuggestion: guarded(win.api.contacts.decideSuggestion),
         resolveMemoryConflict: guarded(win.api.contacts.resolveMemoryConflict) },
-      endpoint: { check: input => result(async () => {
+      endpoint: { ...a.endpoint, check: input => result(async () => {
         const { endpointId, configRev } = parse(request.check, input)
         authorized(live() && port.gesture(endpointId))
         const key = endpointId + ':' + configRev
@@ -156,38 +228,35 @@ export class AppRuntime {
           if (this.checks.get(key) === task) this.checks.delete(key)
         }
       }) },
-      snapshot: async input => {
-        const res = await win.api.snapshot(input)
-        if (res.ok) {
-          if (res.data.timeline && live()) {
-            history.clear()
-            activeChat = res.data.timeline.chat.id
-            win.selectChat(activeChat)
-          }
-          for (const c of res.data.archivedContacts) if (c.avatarAssetId) history.add(c.avatarAssetId)
-          res.data.health = res.data.health.map(h => this.fresh(h) ? h :
-            { ...h, checkedAt: null, auth: 'unknown', protocol: 'unknown', capabilities: [] })
-        }
-        return res
-      },
       message: { send: async input => {
         // A combined patch + attachment turn consumes exactly one gesture.
         const res = await (input.write || input.attachments?.length
           ? guarded(win.api.message.send) : win.api.message.send)(input)
-        if (res.ok) this.queue.enqueue(res.data, { live, epoch: String(epoch),
-          disclose: review => port.disclose(review), approval: (name, path, trigger) => port.approval(name, path, trigger) })
+        if (res.ok) {
+          const grant = grants.get(res.data)
+          grants.delete(res.data)
+          const apiLease = (runId: string) => !!grant?.() && res.data.targets.some(t => t.runId === runId)
+          this.queue.enqueue(res.data, { live, epoch: String(epoch),
+            api: { live, apiLease, withChatTarget: a.withChatTarget, readyApi: a.readyApi,
+              confirm: async (name, base, files) => await port.confirmEvidence?.(name, base, files) === true },
+            disclose: review => port.disclose(review),
+            approval: (name, path, trigger) => port.approval(name, path, trigger),
+          })
+        }
         return res
       } },
     }
     const dispose = () => {
       closed = true
+      controller.abort()
+      listeners.clear()
       activeChat = null
       directories.dispose()
       win.dispose()
       this.windows.delete(dispose)
     }
     this.windows.add(dispose)
-    return { api: extendServices(api, this.data.store), dispose,
+    return { api, dispose, menu, onReady: o.onReady,
       resolveAttachment: (ticket: AttachmentTicket) => live() ? win.resolveAttachment(ticket) : null,
       resolveAvatar: (id: string) => live() ? win.avatars.resolve(id, history.has(id)) : null }
   }

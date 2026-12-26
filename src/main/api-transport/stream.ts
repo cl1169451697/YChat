@@ -51,7 +51,7 @@ async function* events(source: AsyncIterable<Buffer>) {
 }
 
 export async function consume(source: AsyncIterable<Buffer>, protocol: ApiProtocol, secret: string,
-                              write: (value: string) => Promise<void>, signal: AbortSignal) {
+                              write: (value: string) => Promise<void>, signal: AbortSignal, received?: () => void) {
   const parser = decoder(protocol)
   const markers = ['sk-', 'aiza', 'bearer ', 'ghp_', 'gho_', 'ghs_', 'ghu_', 'ghr_', 'github_pat_',
     'akia', 'xoxb-', 'xoxp-', 'api_key=', 'api-key:', 'authorization:', '-----begin private key']
@@ -60,6 +60,8 @@ export async function consume(source: AsyncIterable<Buffer>, protocol: ApiProtoc
   for await (const { data, event } of events(source)) {
     signal.throwIfAborted()
     pending += parser.frame(data, event)
+    received?.()
+    received = undefined
     const lower = pending.toLowerCase()
     let keep = 0
     for (const marker of markers) {

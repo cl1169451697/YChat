@@ -381,12 +381,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
             setAboutOpen(true)
           } else if (action === 'recheck-services') {
             setServicePopoverOpen(true)
-            void client.onboarding.detectCli({}).then((res) => {
-              if (res.ok && mountedRef.current) {
-                setOnboarding((prev) => (prev ? { ...prev, scan: res.data } : prev))
-                void refreshLeftSnapshot()
-              }
-            })
+            void refreshLeftSnapshot()
           }
         }),
       ])
@@ -1124,9 +1119,10 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
           onboarding={onboarding}
           endpoints={endpoints}
           health={health}
-          detecting={onboardingDetecting}
+          detecting={onboardingDetecting || checkingEndpointIds.size > 0}
           completing={onboardingCompleting}
           errorMessage={onboardingError}
+          onCheck={handleCheckEndpoint}
           onDetectCli={handleDetectCli}
           onComplete={handleCompleteOnboarding}
           onOpenAddApi={() => setApiModal({ open: true, editing: null })}

@@ -1,12 +1,16 @@
 import { desktopPlatform, windowChrome, windowServices } from './window/chrome'
 import { join } from 'node:path'
-import { app, BrowserWindow, protocol, session } from 'electron'
+import { app, BrowserWindow, protocol, safeStorage, session } from 'electron'
 import { AVATAR_SCHEME } from '@shared/contracts'
 import { registerIpc } from './ipc/register-ipc'
 import { AppRuntime } from './app-runtime'
 import { nativeWindow } from './ipc/native'
 import { allowClipboardWrite } from './ipc/permissions'
 import { APP_SCHEME, UI_URL, installProtocols } from './ipc/protocols'
+
+import { systemCredentials } from './credentials'
+import { selectDataRoot, privateAcl } from './platform'
+import { installMenu } from './window/menu'
 
 app.enableSandbox()
 protocol.registerSchemesAsPrivileged([
@@ -63,6 +67,10 @@ function createWindow(host: AppRuntime): void {
     scope = host.window(port)
     return services()
   })
+  installMenu(win, action => scope.menu(action))
+  contents.on('did-finish-load', () => {
+    if (contents.getURL() === url) void scope.onReady()
+  })
   contents.once('destroyed', () => { scope.dispose(); page = undefined })
   win.once('ready-to-show', () => win.show())
   void win.loadURL(url).catch(() => {
@@ -71,9 +79,15 @@ function createWindow(host: AppRuntime): void {
   })
 }
 
-if (!app.requestSingleInstanceLock()) app.quit()
-else void app.whenReady().then(() => {
-  runtime = new AppRuntime(process.env.YXIN_DATA_DIR || join(app.getPath('userData'), 'yxin-data'))
+async function start() {
+  const paths = selectDataRoot(app.getPath('appData'), process.env.YXIN_DATA_DIR)
+  // Preserve an explicit isolated Chromium profile (including packaged smoke tests).
+  app.setPath('userData', app.commandLine.getSwitchValue('user-data-dir') || paths.userData)
+  if (!app.requestSingleInstanceLock()) return app.quit()
+  await app.whenReady()
+  runtime = new AppRuntime(paths.root, { vault: store => systemCredentials(store, safeStorage, privateAcl) })
+  await runtime.vault.reconcile()
+  if (quitting) return
   const ui = session.fromPartition('yxin-ui')
   ui.setPermissionRequestHandler((web, permission, callback, details) =>
     callback(allowClipboardWrite(page, web, permission, details)))
@@ -82,7 +96,8 @@ else void app.whenReady().then(() => {
   ui.on('will-download', event => event.preventDefault())
   installProtocols(ui, () => page)
   createWindow(runtime)
-}).catch(() => {
+}
+void start().catch(() => {
   console.error('无法打开 Y信私有数据目录或窗口。')
   app.quit()
 })

@@ -37,7 +37,7 @@ function unchanged() {
     { cwd: root, env: { ...input.runtime.env, GIT_CONFIG_NOSYSTEM: '1',
       GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
       timeout: 3000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  const metadata = fs.lstatSync(root + '/.git', {throwIfNoEntry:false})
+  const metadata = fs.lstatSync(join(root, '.git'), {throwIfNoEntry:false})
   if (!!metadata !== !!base.git) return false
   if (base.git) {
     if ((!metadata.isDirectory() && !metadata.isFile()) ||

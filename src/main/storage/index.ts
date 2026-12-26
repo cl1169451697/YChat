@@ -11,7 +11,7 @@ import { ConversationService, WorkspaceStore, type Redeem } from '../conversatio
 import { EventJournal, type Visibility } from '../conversations/events'
 import { RunLedger } from '../conversations/ledger'
 import type { RunKey } from '../conversations/leases'
-import { MessageService, type CheckDispatch, type ConfirmPatch, type ConfirmWrite } from '../conversations/send'
+import { MessageService, type ApiAdmission, type CheckDispatch, type ConfirmPatch, type ConfirmWrite } from '../conversations/send'
 import { SnapshotService } from '../conversations/snapshot'
 import { ContextPackBuilder } from '../router/context'
 import { AvatarStore, type Decoder, type PickedImage } from './avatars'
@@ -40,6 +40,7 @@ export interface WindowPorts extends AttachmentPorts {
   visible?: Visibility
   redeem?: Redeem
   confirmWrite?: ConfirmWrite
+  admission?: ApiAdmission
   checkDispatch?: CheckDispatch
   pickImage?: () => Promise<PickedImage | null>
   decoder?: Decoder
@@ -98,7 +99,7 @@ export class YxinData {
     const avatars = new AvatarStore(s, ports.pickImage, ports.decoder)
     const journal = new EventJournal(s, visible)
     const messages = new MessageService(s, this.documents, ports.phase2 ? undefined : ports.confirmWrite,
-      visible, ports.checkDispatch, assets, ports.confirmPatch)
+      visible, ports.checkDispatch, assets, ports.confirmPatch, ports.admission)
     const contacts = new ContactService(s, this.documents, avatars, ports.phase2, ports.epoch)
     const snapshots = new SnapshotService(s, this.documents, this.endpoints, visible)
     const conversations = new ConversationService(s, ports.redeem, visible)
@@ -121,7 +122,7 @@ export class YxinData {
         return res
       }, subscribe: journal.subscribe, subscribeChats: journal.subscribeChats,
     }
-    return { api, avatars, resolveAttachment: assets.resolveAttachment, selectChat: assets.selectChat,
+    return { api, contacts, avatars, resolveAttachment: assets.resolveAttachment, selectChat: assets.selectChat,
       dispose: () => {
         closed = true
         journal.dispose()

@@ -1,3 +1,4 @@
+import { gitRuntime } from '@main/platform/paths'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -154,9 +155,10 @@ it('captures physical files and immutable version evidence, detects external edi
 
 it('keeps git HEAD, staged changes, unstaged edits and untracked names separate', () => {
   const { cwd, snapshots, workspace } = folder()
-  const git = (...args: string[]) => execFileSync('/usr/bin/git',
-    ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd, env: { HOME: cwd, PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' }).trim()
+  const runtime = gitRuntime()
+  const git = (...args: string[]) => execFileSync(runtime.git,
+    ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=' + runtime.hooks, ...args],
+    { cwd, env: { ...runtime.env, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' }).trim()
   git('init', '-q')
   expect(snapshots.capture(workspace).git?.head).toBeNull()
   writeFileSync(join(cwd, 'main.ts'), 'original')

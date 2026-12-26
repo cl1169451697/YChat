@@ -1,7 +1,7 @@
 import { EventEmitter, once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { it, expect, vi, onTestFinished } from 'vitest'
 import { ENGINE_COMMAND, type Engine, type PackV2, type Session } from '@shared/contracts'
 import { DriverError, EndpointHealthProbe, StructuredDriverRegistry, driverPrompt,
@@ -183,7 +183,7 @@ it.each(['codex', 'antigravity', 'claude-code'] as const)('sends full selected t
   expect(prompt.text).not.toContain(a.cwd)
   if (engine === 'codex') {
     expect(image.type).toBe('localImage')
-    expect(image.path.startsWith(a.copyDirectory + '/')).toBe(true)
+    expect(image.path.startsWith(a.copyDirectory + sep)).toBe(true)
     expect(readFileSync(image.path)).toEqual(png)
   } else expect(image.source?.data ?? image.data).toBe(png.toString('base64'))
 })

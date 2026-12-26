@@ -31,9 +31,10 @@ export type CheckDispatch = (chat: Conversation, targets: Target[], write: boole
 // Optional Stage 3 port. The native review consumes the gesture and returns
 // a live authorization checker, never a renderer-supplied decision.
 export interface ApiAdmission {
+  committed?: (accepted: Accepted, guard: () => boolean) => void
   readyApi: (id: string, configRev: number) => ApiView
   review: (scope: { chat: Conversation; clientMsgId: string; requestHash: string; bindingRev: number | null
-    targets: Target[]; services: ApiView[]; quoteId: string | null; announcementRev: number | null
+    parts: SendV2['parts']; targets: Target[]; services: ApiView[]; quoteId: string | null; announcementRev: number | null
     files: Disclosure['files'] }) => Promise<() => boolean>
 }
 
@@ -102,7 +103,7 @@ export class MessageService {
     const quote = req.replyToMessageId ? quoteFor(s, chat.id, req.replyToMessageId, from, chat.nextMsgSeq - 1, bindingRev, at) : null
     let scope: WriteScope | PatchScope | undefined
     if (req.attachments?.length) authorized(this.assets)
-    const files = this.assets?.plan(req, from, chat.nextMsgSeq - 1, targets) ?? []
+    const files = this.assets?.plan(req, from, chat.nextMsgSeq - 1, targets, this.admission?.readyApi) ?? []
     if (req.write) {
       const target = targets[0]
       authorized(chat.workspaceId && bindingRev && targets.length === 1 && target)
@@ -140,7 +141,7 @@ export class MessageService {
       authorized(!req.write && files.every(file => file.asset.mime === 'text/plain'))
       const services = api.map(t => this.admission!.readyApi(t.endpointId, t.configRev))
       const announcementRev = s.get<{ version: number }>('SELECT version FROM announcement_state WHERE chat_id=?', chat.id)?.version ?? null
-      return { chat, targets, services, clientMsgId: req.clientMsgId, requestHash: hash, bindingRev, announcementRev,
+      return { chat, parts: req.parts, targets, services, clientMsgId: req.clientMsgId, requestHash: hash, bindingRev, announcementRev,
         quoteId: quote?.sourceMessageId ?? null, files: disclosure(targets, files).files }
     }
     let reviewed: ReturnType<typeof scopeForApi>, approvedApi: (() => boolean) | undefined
@@ -210,6 +211,7 @@ export class MessageService {
         return { inputId, targets: targets.map((t, i) =>
           this.dispatch(chat, t, inputId, i, bindingRev, path, at, patch)) }
       })
+      if (accepted.inputId === inputId && approvedApi) this.admission?.committed?.(accepted, approvedApi)
       if (accepted.inputId === inputId) this.assets?.consume(staged.files)
       if (file && accepted.inputId === inputId) docs.refresh(file)
       return accepted

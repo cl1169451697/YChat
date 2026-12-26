@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,9 @@ jobs:
             dist/YChat-arm64.dmg
             dist/mac-SHA256SUMS
   windows:
+    # The complete suite (including sandbox-exec, Mach-O, Unix process groups
+    # and shebang fixtures) must also pass before shipping Windows artifacts.
+    needs: mac
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -46,15 +49,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: Native Windows and portable suites
+        run: >-
+          npm test -- tests/foundation tests/renderer tests/main/data-router
+          tests/main/phase2-data tests/main/native-gesture.test.ts
+          tests/main/drivers-safety/confirmation.test.ts tests/main/phase2-engine/patch.test.ts
+          tests/phase3 tests/e2e/stage3.test.ts --testTimeout=180000
       - run: npm run verify:electron-sqlite
-        if: '!cancelled()'
       - run: npm run build
-        if: '!cancelled()'
       - run: npm run build:win
-        if: '!cancelled()'
       - run: node scripts/packaging/smoke.mjs
-        if: '!cancelled()'
       - uses: actions/upload-artifact@v4
         with:
           name: YChat-win-x64

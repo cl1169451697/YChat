@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ErrorCode, type Additions, type Asset, type AttachmentTicket, type FileMeta, type Selected, type SendV2 } from '@shared/contracts'
 import { request, validPayload } from '../ipc/requests'
+import type { ApiAdmission } from '../conversations/send'
 import type { Visibility } from '../conversations/events'
 import type { Target } from '../router/mentions'
 import { authorized, check, parse, result, sha256 } from '../storage/errors'
@@ -168,7 +169,7 @@ export class AttachmentService {
     return { saved: true }
   })
 
-  plan(req: SendV2, from: number, cut: number, targets: Target[]): Selection[] {
+  plan(req: SendV2, from: number, cut: number, targets: Target[], readyApi?: ApiAdmission['readyApi']): Selection[] {
     let total = 0
     const used = new Set<string>()
     return (req.attachments ?? []).map(sel => {
@@ -180,6 +181,11 @@ export class AttachmentService {
       total += asset.bytes
       limit(total <= maxBytes)
       for (const t of targets) {
+        if (this.s.get("SELECT 1 FROM endpoints WHERE id=? AND provider='api'", t.endpointId)) {
+          check(readyApi && asset.mime === 'text/plain', ErrorCode.ATTACHMENT_UNSUPPORTED, 'API 好友仅支持文本附件。')
+          readyApi(t.endpointId, t.configRev)
+          continue
+        }
         check(this.s.get(`SELECT 1 FROM endpoint_health h WHERE endpoint_id=? AND config_rev=?
           AND cli='present' AND auth='verified' AND protocol='ok'
           AND EXISTS(SELECT 1 FROM json_each(h.capabilities) WHERE value=?)`,

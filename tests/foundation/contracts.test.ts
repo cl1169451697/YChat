@@ -8,7 +8,7 @@ import { request } from '@main/ipc/requests'
 import { createStubServices } from '@main/ipc/services'
 import { getYxinClient } from '@renderer/lib/yxin-client'
 
-const read = (file: string) => readFileSync(file, 'utf8')
+const read = (file: string) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
 const spec = read('docs/phase0/contracts.md')
 
 it('preserves v1.1 declarations except explicitly extended unions and the full executable DDL', () => {
