@@ -18,6 +18,7 @@ import {
   type Selected,
   type SnapshotV3 as Snapshot,
 } from '@shared/contracts'
+import { createComposerDraftStore } from '@renderer/lib/composer-drafts'
 import {
   createClientMsgId,
   formatApiTestError,
@@ -194,6 +195,8 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   )
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const [composerDrafts] = useState(createComposerDraftStore)
+  const columns = useRef<HTMLDivElement>(null)
   const activeChatIdRef = useRef<Id | null>(null)
   const lastEventSeqRef = useRef<number>(0)
   const leftRefreshInFlightRef = useRef(false)
@@ -325,6 +328,16 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   )
 
   const timelineChatId = timeline?.chat.id
+  // Keep the input and the send button together below the desktop minimum.
+  useEffect(() => {
+    const row = columns.current
+    if (timelineChatId && row && row.scrollWidth > row.clientWidth) row.scrollLeft = row.scrollWidth
+  }, [timelineChatId])
+
+  useEffect(() => {
+    if (servicePopoverOpen && columns.current) columns.current.scrollLeft = 0
+  }, [servicePopoverOpen])
+
   const refreshTimeline = useCallback(async () => {
     if (timelineChatId && activeChatIdRef.current === timelineChatId)
       await Promise.all([loadChatTimeline(timelineChatId), refreshLeftSnapshot()])
@@ -584,13 +597,10 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       })
       if (!mountedRef.current) return
       await refreshLeftSnapshot()
-      if (!res.ok) {
-        showToast(formatApiTestError(res.error.code, ep.model))
-      } else if (res.data.status === 'skipped_unsupported') {
-        showToast(res.data.message)
-      } else {
-        showToast(`连接成功（响应 ${res.data.latencyMs}ms），模型调用权限待确认`)
-      }
+      if (!res.ok) return formatApiTestError(res.error.code, ep.model)
+      return res.data.status === 'skipped_unsupported'
+        ? '不支持连接测试，发送时会单独确认。'
+        : `连接成功（响应 ${res.data.latencyMs}ms），模型调用权限待确认`
     } finally {
       setCheckingEndpointIds((prev) => {
         const next = new Set(prev)
@@ -1050,6 +1060,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
 
       const res = await client.message.send(sendInput)
       if (!res.ok) {
+        if (activeChatIdRef.current !== timeline.chat.id) return false
         if (res.error.code === ErrorCode.UNAUTHORIZED && payload.write) {
           // Quietly return to editing when user cancels write authorization (ui-spec §3.2)
           return false
@@ -1074,7 +1085,8 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
             tone: 'warn',
             text: formatErrorCode(res.error.code, res.error.message),
           })
-          setServicePopoverOpen(true)
+          await refreshLeftSnapshot()
+          if (activeChatIdRef.current === timeline.chat.id) setServicePopoverOpen(true)
           return false
         }
         setComposerBanner({
@@ -1105,14 +1117,20 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
   const chats = snapshot?.chats ?? []
   const groups = snapshot?.groups ?? []
   const contacts = snapshot?.contacts ?? []
-  const endpoints = snapshot?.endpoints ?? []
+  const endpoints = (snapshot?.endpoints ?? []).filter(
+    (ep) => platform !== 'win32' || !isCliEndpoint(ep),
+  )
   const health = snapshot?.health ?? []
   const totalUnread = chats.reduce((acc, c) => acc + c.unread, 0)
   const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? null
 
+  useEffect(() => {
+    if (!snapshot) return
+    composerDrafts.pruneChats(new Set(snapshot.chats.map((c) => c.chat.id)))
+  }, [composerDrafts, snapshot])
+
   // Single-screen zero-friction WeChat white card onboarding (only when onboarding.read() reports required === true)
-  if (onboarding?.required) {
-    return (
+  const content = onboarding?.required ? (
       <>
         <OnboardingView
           platform={platform}
@@ -1130,27 +1148,12 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
         {platform === 'win32' && (
           <WinWindowControls client={client} isMaximized={isMaximized} />
         )}
-        {apiModal.open && (
-          <ApiEndpointModal
-            client={client}
-            editingEndpoint={apiModal.editing}
-            onClose={() => setApiModal({ open: false, editing: null })}
-            onSaved={async () => {
-              await refreshLeftSnapshot()
-            }}
-            onCreateContactForEndpoint={(ep) => {
-              setCreateContactModal({ open: true, endpointId: ep.id })
-            }}
-          />
-        )}
       </>
-    )
-  }
-
-  return (
+  ) : (
     <div
       data-platform={platform}
-      className="relative flex h-screen w-screen overflow-hidden"
+      ref={columns}
+      className="relative flex h-screen w-screen overflow-x-auto overflow-y-hidden"
       style={{ backgroundColor: 'var(--wx-chat-bg)' }}
     >
       {/* Persistent Windows WeChat 4.0 top-right window controls (win32 only; darwin stays 100% native) */}
@@ -1176,7 +1179,10 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
         onCheckAllCli={handleDetectCli}
         onOpenAddApi={() => setApiModal({ open: true, editing: null })}
         onEditApi={(ep) => setApiModal({ open: true, editing: ep })}
-        onTestApi={handleTestSavedApi}
+        onTestApi={async (ep) => {
+          const notice = await handleTestSavedApi(ep)
+          if (notice) showToast(notice)
+        }}
         onDeleteApi={handleRequestDeleteApi}
         onOpenAbout={() => setAboutOpen(true)}
         onJumpToChat={(chatId, options) => {
@@ -1228,6 +1234,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
               key={timeline.chat.id}
               platform={platform}
               client={client}
+              draftStore={composerDrafts}
               timeline={timeline}
               chatSummary={chats.find((c) => c.chat.id === timeline.chat.id)}
               contacts={contacts}
@@ -1352,21 +1359,6 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
       )}
 
       {/* Modals */}
-      {apiModal.open && (
-        <ApiEndpointModal
-          client={client}
-          editingEndpoint={apiModal.editing}
-          onClose={() => setApiModal({ open: false, editing: null })}
-          onSaved={async (ep, op) => {
-            await refreshLeftSnapshot()
-            showToast(op === 'create' ? `已添加 API 服务「${ep.label}」` : `已更新 API 服务「${ep.label}」`)
-          }}
-          onCreateContactForEndpoint={(ep) => {
-            setCreateContactModal({ open: true, endpointId: ep.id })
-          }}
-        />
-      )}
-
       {deleteApiTarget && (
         <DeleteApiModal
           endpoint={deleteApiTarget.endpoint}
@@ -1478,7 +1470,7 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
           role="status"
           className="fixed top-[12px] z-50 flex justify-center pointer-events-none"
           style={{
-            left: `calc(var(--wx-rail-width) + min(${listWidth}px, var(--wx-list-limit)))`,
+            left: `clamp(0px, 100vw - 560px, var(--wx-rail-width) + min(${listWidth}px, var(--wx-list-limit)))`,
             right: platform === 'win32' ? 120 : 0,
           }}
         >
@@ -1488,5 +1480,31 @@ export default function App({ client: injectedClient }: { client?: YxinClient })
         </div>
       )}
     </div>
+  )
+
+  // Saving the first service completes onboarding. Keep the same dialog
+  // mounted across that transition so its saved-service actions survive.
+  return (
+    <>
+      {content}
+      {apiModal.open && (
+        <ApiEndpointModal
+          client={client}
+          editingEndpoint={apiModal.editing}
+          onTestSaved={handleTestSavedApi}
+          onClose={() => setApiModal({ open: false, editing: null })}
+          onSaved={async (ep, op) => {
+            await refreshLeftSnapshot()
+            if (op === 'update') {
+              showToast(`已更新 API 服务「${ep.label}」`)
+              if (ep.health.state === 'untested') setServicePopoverOpen(true)
+            }
+          }}
+          onCreateContactForEndpoint={(ep) => {
+            setCreateContactModal({ open: true, endpointId: ep.id })
+          }}
+        />
+      )}
+    </>
   )
 }

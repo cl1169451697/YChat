@@ -18,7 +18,7 @@ export class CodexDriver extends ProtocolDriver {
 
   protected async handshake(): Promise<Capability[]> {
     const hello = await this.rpc.request('initialize', {
-      clientInfo: { name: 'yxin', version: '0.1.0' }, capabilities: { experimentalApi: false },
+      clientInfo: { name: 'yxin', version: '0.1.1' }, capabilities: { experimentalApi: false },
     })
     if (typeof hello.userAgent !== 'string') throw new DriverError('PROTOCOL_ERROR')
     await this.rpc.write({ method: 'initialized' })

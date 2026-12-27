@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { AppRuntime, type NativeWindow } from '@main/app-runtime'
+import { currentRun, progress } from '@main/conversations/run-state'
 import { CredentialVault } from '@main/credentials'
 import type { MainServices } from '@main/ipc/services'
 import { windowServices } from '@main/window/chrome'
-import { SKIP_METADATA_MESSAGE, type ApiProtocol, type CreateApi, type Result } from '@shared/contracts'
+import { ErrorCode, SKIP_METADATA_MESSAGE, type ApiProtocol, type CreateApi, type Result } from '@shared/contracts'
 
 // No public network. For keyed protocols only, terminate simulated DNS/TLS
 // at the local HTTP fixture. Keep the production request, decoder and vault.
@@ -80,7 +81,7 @@ function setup() {
 
 async function http(protocol: ApiProtocol) {
   const requests: { method: string; body: string; keyed: boolean }[] = []
-  const mode = { unsupported: false, hang: false, closed: false, disconnect: false }
+  const mode = { unsupported: false, hang: false, closed: false, disconnect: false, truncated: false }
   const secret = randomUUID()
   const server = createServer(async (req, res) => {
     let body = ''
@@ -98,7 +99,7 @@ async function http(protocol: ApiProtocol) {
       data({ type: 'content_block_start', index: 0, content_block: { type: 'text' } })
       data({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '答' } })
     } else if (protocol === 'gemini') data({ candidates: [{ content: { parts: [{ text: '答' }] } }] })
-    else data({ choices: [{ delta: { content: '答' } }] })
+    else data({ choices: [{ delta: { content: mode.truncated ? 'task-list' : '答' } }] })
     if (mode.hang) {
       res.on('close', () => { mode.closed = true })
       return
@@ -109,7 +110,7 @@ async function http(protocol: ApiProtocol) {
       data({ type: 'message_stop' })
     } else if (protocol === 'gemini') data({ candidates: [{ finishReason: 'STOP' }] })
     else {
-      data({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+      data({ choices: [{ delta: {}, finish_reason: mode.truncated ? 'length' : 'stop' }] })
       res.write('data: [DONE]\n\n')
     }
     res.end()
@@ -245,7 +246,7 @@ it('paginates 602 real sends, locates a displayed quote, handles window events a
   expect((await ok(open().api.snapshot({ chatId }))).timeline).toEqual(page)
 }, 120_000)
 
-it('discloses only the approved read evidence and never retries a POST with no receipt', async () => {
+it.each([false,true])('drains a read-only POST without replay (legacy blocked row: %s)', async legacy => {
   const { api, s, project, evidence, open, runtime } = setup()
   const { draft, mode, requests } = await http('openai-compatible')
   const { role, endpointId } = await friend(api, draft)
@@ -263,16 +264,67 @@ it('discloses only the approved read evidence and never retries a POST with no r
   const refusal = await ok(api.message.send({ ...input, clientMsgId: randomUUID() }))
   await vi.waitFor(() => expect(state(refusal.targets[0]!.runId)).toBe('failed'))
   expect(requests).toHaveLength(1)
+  if (legacy) {
+    // Simulate the previous release's disconnect handler, keeping real
+    // transactions, lock transitions, IPC and restart recovery in the test.
+    vi.spyOn(runtime.data.ledger, 'settleInTransaction').mockImplementationOnce((key, _, error) => {
+      expect(error).toBe(ErrorCode.DELIVERY_UNKNOWN)
+      s.run("UPDATE outbox SET stage='unknown',rev=rev+1 WHERE run_id=? AND stage='sending'", key.runId)
+      progress(s, currentRun(s, key.runId, key.generation), 'reconciling', error)
+    })
+  }
   mode.disconnect = true
   const sent = await ok(api.message.send(input))
-  await vi.waitFor(() => expect(state(sent.targets[0]!.runId)).toBe('reconciling'))
+  const runId = sent.targets[0]!.runId
+  await vi.waitFor(() => expect(state(runId)).toBe(legacy ? 'reconciling' : 'failed'))
+  expect(s.one('SELECT error FROM runs WHERE id=?', runId)).toEqual({ error: 'DELIVERY_UNKNOWN' })
+  expect(s.one('SELECT status FROM leases WHERE run_id=?', runId)).toEqual({ status: legacy ? 'blocked' : 'released' })
   expect(evidence).toHaveBeenCalledTimes(2)
   expect(requests[1]?.body).toContain('const allowed')
   expect(requests[1]?.body).not.toContain('const unrelated')
-  expect(s.one("SELECT stage,receipt FROM outbox WHERE stage='unknown'")).toEqual({ stage: 'unknown', receipt: null })
+  expect(s.one('SELECT stage,receipt FROM outbox WHERE run_id=?', runId))
+    .toEqual({ stage: legacy ? 'unknown' : 'closed', receipt: null })
   await runtime.dispose()
   const reopened = open()
-  expect(reopened.runtime.data.ledger.pending()[0]).toMatchObject({ stage: 'unknown', state: 'reconciling' })
+  expect(reopened.runtime.data.ledger.pending()).toEqual([])
+  expect(reopened.s.one('SELECT state,error FROM runs WHERE id=?', runId))
+    .toEqual({ state: 'failed', error: 'DELIVERY_UNKNOWN' })
   expect(await ok(reopened.api.message.send(input))).toEqual(sent)
   expect(requests).toHaveLength(2)
+  mode.disconnect = false
+  await ok(reopened.api.endpoint.testApi({ endpointId, configRev: 1 }))
+  const next = await ok(reopened.api.message.send({ ...input, clientMsgId: randomUUID() }))
+  await vi.waitFor(() => expect(reopened.s.one('SELECT state FROM runs WHERE id=?', next.targets[0]!.runId))
+    .toEqual({ state: 'succeeded' }))
+  expect(requests.map(r => r.method)).toEqual(['GET', 'POST', 'GET', 'POST'])
+})
+
+it('requires fresh saved-service check and consent, keeps truncated replies without blocking the next turn', async () => {
+  const { api, s, review } = setup()
+  const { draft, requests, mode } = await http('openai-compatible')
+  mode.unsupported = true
+  await ok(api.endpoint.testApi({ draft }))
+  const { input, endpointId } = await friend(api, draft)
+  expect((await api.message.send(input)).ok).toBe(false)
+  expect(review).not.toHaveBeenCalled()
+  await ok(api.endpoint.testApi({ endpointId, configRev: 1 }))
+  expect((await ok(api.endpoint.listApi()))[0]?.health.state).toBe('unsupported')
+  review.mockResolvedValueOnce(false)
+  expect((await api.message.send(input)).ok).toBe(false)
+  expect(requests.map(r => r.method)).toEqual(['GET', 'GET'])
+  mode.truncated = true
+  const first = await ok(api.message.send(input))
+  const state = (id: string) => s.one('SELECT state,error FROM runs WHERE id=?', id)
+  await vi.waitFor(() => expect(state(first.targets[0]!.runId))
+    .toEqual({state: 'failed', error: 'OUTPUT_TRUNCATED'}))
+  const timeline = (await ok(api.snapshot({chatId: input.chatId}))).timeline!
+  expect(timeline.messages[1]?.parts[0]).toMatchObject({text: 'task-list'})
+  mode.truncated = false
+  const second = await ok(api.message.send({...input, clientMsgId: randomUUID()}))
+  await vi.waitFor(() => expect(state(second.targets[0]!.runId)).toMatchObject({ state: 'succeeded' }))
+  expect(review).toHaveBeenCalledTimes(3)
+  const original = s.now.bind(s)
+  vi.spyOn(s, 'now').mockImplementation(() => original() + 301_000)
+  expect((await api.message.send({...input, clientMsgId: randomUUID()})).ok).toBe(false)
+  expect(requests.map(r => r.method)).toEqual(['GET', 'GET', 'POST', 'POST'])
 })

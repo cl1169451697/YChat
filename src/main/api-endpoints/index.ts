@@ -33,6 +33,12 @@ function issue(code: ErrorCode) {
   return issues.has(code as ApiIssue) ? code as ErrorCode & ApiIssue : ErrorCode.PROTOCOL_ERROR
 }
 
+// Only a fresh check of this saved revision can open the ordinary
+// confirmation flow. Unsupported metadata proves neither auth nor readiness.
+function canConfirm(state: ApiHealth['state']) {
+  return state === 'metadata-ok' || state === 'ready' || state === 'unsupported'
+}
+
 const active = new WeakMap<YxinStore, Set<string>>()
 export function createApiEndpoints(s: YxinStore, cli: EndpointStore, vault: CredentialVault, ports: ApiPorts) {
   const guard = windowGuard(s, ports)
@@ -186,7 +192,7 @@ export function createApiEndpoints(s: YxinStore, cli: EndpointStore, vault: Cred
   function readyApi(id: string, configRev: number) {
     guard()
     const endpoint = list().find(e => e.id === id)
-    check(endpoint && (endpoint.health.state === 'metadata-ok' || endpoint.health.state === 'ready'),
+    check(endpoint && canConfirm(endpoint.health.state),
       ErrorCode.ENDPOINT_UNAVAILABLE, '请先检测服务或在名片中重新选择服务。')
     revision(configRev, endpoint.configRev)
     return endpoint
@@ -201,11 +207,13 @@ export function createApiEndpoints(s: YxinStore, cli: EndpointStore, vault: Cred
       const row = get(id)
       revision(configRev, row.configRev)
       const { state } = project(row).health
-      check(state === 'metadata-ok' || state === 'ready', ErrorCode.ENDPOINT_UNAVAILABLE)
+      check(canConfirm(state), ErrorCode.ENDPOINT_UNAVAILABLE)
       const response = await bounded(AbortSignal.any([ports.signal, cancel]), 180_000, signal =>
         withTarget(config(row), row, undefined, signal, authorize, target => send(target, signal)))
       authorized(!cancel.aborted && authorize())
       if (!response.ok) {
+        if (response.error.code === ErrorCode.OUTPUT_TRUNCATED)
+          fail(ErrorCode.OUTPUT_TRUNCATED, '回复达到长度上限。')
         const code = issue(response.error.code)
         record(row, 'failed', code)
         fail(code, '请求未完成。')

@@ -28,7 +28,8 @@ it('preserves v1.1 declarations except explicitly extended unions and the full e
     }
   }
   expect(read('src/main/storage/schema/001_initial.sql')).toBe(spec.match(/```sql\n([\s\S]*?)```/)?.[1])
-  expect(Object.keys(ErrorCode)).toHaveLength(36)
+  expect(Object.keys(ErrorCode)).toHaveLength(37)
+  expect(ErrorCode.OUTPUT_TRUNCATED).toBe('OUTPUT_TRUNCATED')
   // Check the five widened types against their v1 shapes, including the
   // original discriminants and optional fields on failures and chat events.
   expectTypeOf<Engine>().toEqualTypeOf<'codex' | 'antigravity' | 'claude-code'>()

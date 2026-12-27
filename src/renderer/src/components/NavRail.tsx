@@ -239,6 +239,12 @@ export function NavRail({
           </div>
         </div>
 
+        {ep.health.state === 'untested' && (
+          <p className="mt-1 text-[11px] text-[#6E6E70]">请先点「测试」，不会发送聊天消息。</p>
+        )}
+        {ep.health.state === 'unsupported' && (
+          <p className="mt-1 text-[11px] text-[#6E6E70]">不支持连接测试，发送时会单独确认。</p>
+        )}
         {pres.issueText && (
           <p className="mt-1 text-[11px] text-[#D93025] leading-[1.45]">{pres.issueText}</p>
         )}
@@ -419,18 +425,19 @@ export function NavRail({
               <h2 className="text-[14px] font-semibold text-[#111111] leading-5">服务与模型</h2>
               <p className="text-[11.5px] text-[#888888] mt-0.5">检测不会发送聊天消息</p>
             </div>
-            <button
+            {platform !== 'win32' && <button
               type="button"
               onClick={handleCheckAllLocalCli}
               disabled={checkingEndpointIds.size > 0}
               className="shrink-0 text-[12px] text-[#07C160] hover:text-[#06AD56] font-medium cursor-pointer disabled:opacity-50"
             >
               检测全部本机工具
-            </button>
+            </button>}
           </div>
 
-          {/* Group 1: 本机工具（随本机账号） */}
-          <div>
+          {platform === 'win32' ? (
+            <p className="text-[12px] text-[#6E6E70]">Windows 可使用 API 服务或本地 Ollama。</p>
+          ) : <div>
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11.5px] font-medium text-[#7A7A7D]">
                 本机工具（随本机账号）
@@ -540,7 +547,7 @@ export function NavRail({
                 )
               })}
             </div>
-          </div>
+          </div>}
 
           {/* Group 2: API 服务（按量计费） */}
           <div className="mt-3.5 pt-3 border-t border-[#EFEFEF]">
@@ -671,7 +678,7 @@ export function NavRail({
           aria-label="更多菜单"
           className="wx-popover absolute left-[64px] bottom-[18px] z-50 w-[184px] rounded-[8px] py-1.5 text-[13px] text-[#191919]"
         >
-          <button
+          {platform !== 'win32' && <button
             type="button"
             role="menuitem"
             disabled={checkingEndpointIds.size > 0}
@@ -683,7 +690,7 @@ export function NavRail({
             className="w-full text-left px-3.5 py-2 hover:bg-[#F2F2F3] cursor-pointer"
           >
             重新检测本机服务
-          </button>
+          </button>}
           {onOpenAddApi && (
             <button
               type="button"

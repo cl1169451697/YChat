@@ -92,7 +92,7 @@
   --wx-search-height: 26px;
   --wx-search-radius: 6px;
   --wx-search-gap: 8px;
-  --wx-chat-min-width: 520px;
+  --wx-chat-min-width: min(520px, 100vw);
   --wx-header-height: 52px;
   --wx-header-padding: 20px;
   --wx-header-icon-size: 18px;

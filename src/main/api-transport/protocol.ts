@@ -63,6 +63,7 @@ export function metadata(config: ApiConfig, raw: string) {
 
 // Stateful decoders emit only text. EOF alone is never an acknowledgement.
 export function decoder(protocol: ApiProtocol) {
+  let truncated = false
   let started = false, stopped = false, done = false, block = false, index = 0, visible = false
   function decode(raw: string, event: string) {
     ensure(!done)
@@ -82,7 +83,8 @@ export function decoder(protocol: ApiProtocol) {
       ensure(!stopped && choice?.delta && !Array.isArray(choice.delta) && typeof choice.delta === 'object' &&
         !choice.delta.tool_calls && !choice.delta.function_call && !choice.delta.refusal)
       if (choice.finish_reason != null) {
-        ensure(choice.finish_reason === 'stop')
+        truncated = choice.finish_reason === 'length'
+        ensure(truncated || choice.finish_reason === 'stop')
         stopped = true
       }
       return choice.delta.content ?? ''
@@ -93,7 +95,8 @@ export function decoder(protocol: ApiProtocol) {
       ensure(!obj.promptFeedback?.blockReason && Array.isArray(obj.candidates) && first &&
         !first.safetyRatings?.some((r: { blocked?: boolean }) => r.blocked))
       if (first.finishReason != null) {
-        ensure(first.finishReason === 'STOP')
+        truncated = first.finishReason === 'MAX_TOKENS'
+        ensure(truncated || first.finishReason === 'STOP')
         stopped = done = true
       }
       const parts = first.content?.parts ?? []
@@ -126,7 +129,8 @@ export function decoder(protocol: ApiProtocol) {
         block = false
         return
       case 'message_delta':
-        ensure(started && !block && !stopped && ['end_turn', 'stop_sequence'].includes(obj.delta?.stop_reason))
+        truncated = obj.delta?.stop_reason === 'max_tokens'
+        ensure(started && !block && !stopped && (truncated || ['end_turn', 'stop_sequence'].includes(obj.delta?.stop_reason)))
         stopped = true
         return
       case 'message_stop':
@@ -143,6 +147,9 @@ export function decoder(protocol: ApiProtocol) {
       visible ||= !!text
       return text as string
     },
-    end() { ensure(done && visible) },
+    end() {
+      ensure(done && (visible || truncated))
+      return { truncated }
+    },
   }
 }

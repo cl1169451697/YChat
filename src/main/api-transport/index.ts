@@ -57,7 +57,7 @@ async function run<T>(target: Target, parent: AbortSignal, chat: Chat | null,
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request({ agent, host: url.hostname, port: pinned.remotePort, path, signal,
         method: bytes ? 'POST' : 'GET', headers: {
-          Host: url.host, Connection: 'close', Accept: bytes ? 'text/event-stream' : 'application/json',
+          Host: url.host, Connection: 'close', 'Accept-Encoding': 'identity', Accept: bytes ? 'text/event-stream' : 'application/json',
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),
           ...(key && auth(config.apiProtocol, key)),
         } }, resolve)
@@ -78,9 +78,11 @@ async function run<T>(target: Target, parent: AbortSignal, chat: Chat | null,
       throw new Fault(statusError(code, error))
     }
     ensure(!response.headers['content-encoding'] || response.headers['content-encoding'] === 'identity')
+    let truncated = false
     if (chat) {
       ensure(/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? ''))
-      await consume(response, config.apiProtocol, key, chat.onText, signal, chat.hooks?.received)
+      const result = await consume(response, config.apiProtocol, key, chat.onText, signal, chat.hooks?.received)
+      truncated = result.truncated
     } else {
       const raw = await body(response)
       const detail = json(raw).error
@@ -88,6 +90,7 @@ async function run<T>(target: Target, parent: AbortSignal, chat: Chat | null,
       metadata(config, raw)
     }
     ensure(response.complete)
+    if (truncated) throw new Fault(Code.OUTPUT_TRUNCATED)
     return false
   }
   try {

@@ -53,19 +53,28 @@ async function* events(source: AsyncIterable<Buffer>) {
 export async function consume(source: AsyncIterable<Buffer>, protocol: ApiProtocol, secret: string,
                               write: (value: string) => Promise<void>, signal: AbortSignal, received?: () => void) {
   const parser = decoder(protocol)
-  const markers = ['sk-', 'aiza', 'bearer ', 'ghp_', 'gho_', 'ghs_', 'ghu_', 'ghr_', 'github_pat_',
-    'akia', 'xoxb-', 'xoxp-', 'api_key=', 'api-key:', 'authorization:', '-----begin private key']
-  if (secret) markers.push(secret.toLowerCase())
-  let pending = ''
+  // Hold both partial prefixes and short candidates across SSE frames.
+  // A bare prefix in prose (e.g. task-list) is not itself a credential.
+  const prefixes = ['sk-', 'aiza', 'ghp_', 'gho_', 'ghs_', 'ghu_', 'ghr_', 'github_pat_',
+    'akia', 'xoxb-', 'xoxp-', 'bearer ', 'api_key=', 'api-key:', 'authorization:', '-----begin private key']
+  const actualKey = secret.toLowerCase()
+  if (actualKey) prefixes.push(actualKey)
+  let previous = '', pending = ''
   for await (const { data, event } of events(source)) {
     signal.throwIfAborted()
     pending += parser.frame(data, event)
     received?.()
     received = undefined
-    const lower = pending.toLowerCase()
-    let keep = 0
-    for (const marker of markers) {
-      ensure(!lower.includes(marker))
+    // Use ASCII case folding so the held tail always has the same UTF-16
+    // offsets. Remember a preceding letter across frames (task-management).
+    const lower = pending.replace(/[A-Z]/g, c => c.toLowerCase())
+    ensure(!actualKey || !lower.includes(actualKey))
+    ensure(!/-----begin private key|(?:(?<![a-z])sk-|gh[pousr]_|github_pat_|aiza|akia|xox[bp]-)[\w-]{8}/.test(previous + lower))
+    ensure(!/(?:bearer |api_key=|api-key:|authorization:)[ \t]*["']?[a-z0-9+_./=-]{8}/.test(lower))
+    const candidate = lower.match(/(?:sk-|gh[pousr]_|github_pat_|aiza|akia|xox[bp]-)[\w-]{0,7}$|(?:bearer |api_key=|api-key:|authorization:)[ \t]*["']?[a-z0-9+_./=-]{0,7}$/)
+    let keep = candidate?.[0].length ?? 0
+    ensure(keep <= 4096)
+    for (const marker of prefixes) {
       // Hold only a possible prefix, even when a secret spans many events.
       for (let i = Math.min(marker.length - 1, lower.length); i > keep; i--) {
         if (lower.endsWith(marker.slice(0, i))) { keep = i; break }
@@ -73,9 +82,13 @@ export async function consume(source: AsyncIterable<Buffer>, protocol: ApiProtoc
     }
     const ready = pending.slice(0, pending.length - keep)
     pending = pending.slice(ready.length)
-    if (ready) await write(ready)
+    if (ready) {
+      previous = lower[ready.length - 1]!
+      await write(ready)
+    }
   }
-  parser.end()
+  const result = parser.end()
   signal.throwIfAborted()
   if (pending) await write(pending)
+  return result
 }

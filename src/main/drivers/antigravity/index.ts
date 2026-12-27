@@ -37,7 +37,7 @@ export class AntigravityDriver extends ProtocolDriver {
 
   protected async handshake(): Promise<Capability[]> {
     const hello = await this.rpc.request('initialize', {
-      protocolVersion: 1, clientInfo: { name: 'yxin', version: '0.1.0' },
+      protocolVersion: 1, clientInfo: { name: 'yxin', version: '0.1.1' },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     })
     if (hello.protocolVersion !== 1) throw new DriverError('PROTOCOL_ERROR')

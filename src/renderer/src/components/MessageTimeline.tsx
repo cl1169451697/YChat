@@ -1492,7 +1492,9 @@ export function MessageTimeline({
                             ) : msg.state === 'cancelled' ? (
                               <span className="text-[13px] text-[#888888]">已停止回复</span>
                             ) : msg.state === 'failed' ? (
-                              <span className="text-[13px] text-[#888888]">未能生成回复</span>
+                              <span className="text-[13px] text-[#888888]">
+                                {run?.error === ErrorCode.DELIVERY_UNKNOWN ? '未收到回执' : '未能生成回复'}
+                              </span>
                             ) : (
                               <span className="text-[13px] text-[#888888]">正在思考…</span>
                             )}
@@ -1739,7 +1741,9 @@ export function MessageTimeline({
                       )}
 
                       {msg.state === 'failed' &&
-                        (dispatch?.mode === 'write' && run?.error === ErrorCode.UNAUTHORIZED ? (
+                        (run?.error === ErrorCode.OUTPUT_TRUNCATED || run?.error === ErrorCode.DELIVERY_UNKNOWN ? (
+                          <p className="mt-1.5 text-[12px] text-[#966000]">{formatErrorCode(run.error)}</p>
+                        ) : dispatch?.mode === 'write' && run?.error === ErrorCode.UNAUTHORIZED ? (
                           <p className="mt-1.5 text-[12px] text-[#888888]">
                             未获得写入授权，文件未改动。
                           </p>

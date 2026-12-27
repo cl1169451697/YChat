@@ -170,6 +170,170 @@ export function removeMentionById(
   return next
 }
 
+export type MentionMemberLike = {
+  id: Id
+  displayName: string
+}
+
+/**
+ * Returns 100% of the plain text across all text segments so no text can ever be hidden
+ * behind a leading text segment when mention chips are present.
+ */
+export function getVisibleText(segments: readonly ComposerSegment[]): string {
+  let out = ''
+  for (const seg of segments) {
+    if (seg.type === 'text') out += seg.text
+  }
+  return out
+}
+
+/**
+ * Normalizes composer segments into `[...uniqueMentions, singleVisibleTextSegment]`.
+ * Guarantees every character in the message body stays visible and editable in the textarea,
+ * while preserving distinct `contactId`s (including duplicate-name members).
+ */
+export function normalizeComposerSegments(
+  segments: readonly ComposerSegment[],
+): ComposerSegment[] {
+  const mentions: Extract<ComposerSegment, { type: 'mention' }>[] = []
+  const indexByContactId = new Map<Id, number>()
+  let text = ''
+  let lastTextId: string | null = null
+
+  for (const seg of segments) {
+    if (seg.type === 'mention') {
+      const existingIdx = indexByContactId.get(seg.contactId)
+      if (existingIdx === undefined) {
+        indexByContactId.set(seg.contactId, mentions.length)
+        mentions.push({ ...seg })
+      } else {
+        mentions[existingIdx] = { ...mentions[existingIdx]!, displayName: seg.displayName }
+      }
+    } else {
+      text += seg.text
+      lastTextId = seg.id
+    }
+  }
+
+  return [
+    ...mentions,
+    { id: lastTextId ?? nextSegId(), type: 'text', text },
+  ]
+}
+
+export function setVisibleText(
+  segments: readonly ComposerSegment[],
+  newText: string,
+): ComposerSegment[] {
+  const normalized = normalizeComposerSegments(segments)
+  const last = normalized[normalized.length - 1]
+  if (last && last.type === 'text') {
+    return [...normalized.slice(0, -1), { ...last, text: newText }]
+  }
+  return [...normalized, { id: nextSegId(), type: 'text', text: newText }]
+}
+
+/**
+ * Explicitly inserts a structured mention chip (from the `@` picker or toolbar button)
+ * while keeping all surrounding text visible and editable in the single text segment.
+ * Removes only the active `@query` range when triggered inline; never upgrades raw `@name`.
+ */
+export function insertMentionKeepingText(
+  segments: readonly ComposerSegment[],
+  contactId: Id,
+  displayName: string,
+  trigger?: { startOffset: number; caretOffset: number },
+): { segments: ComposerSegment[]; visibleText: string; caretOffset: number } {
+  const normalized = normalizeComposerSegments(segments)
+  const currentText = getVisibleText(normalized)
+  const mentions = normalized.filter(
+    (seg): seg is Extract<ComposerSegment, { type: 'mention' }> => seg.type === 'mention',
+  )
+  const textSeg = normalized[normalized.length - 1]
+  const textSegId = textSeg && textSeg.type === 'text' ? textSeg.id : nextSegId()
+
+  let nextText = currentText
+  let caretOffset = currentText.length
+
+  if (trigger) {
+    const start = Math.max(0, Math.min(trigger.startOffset, currentText.length))
+    const end = Math.max(start, Math.min(trigger.caretOffset, currentText.length))
+    const before = currentText.slice(0, start)
+    const after = currentText.slice(end)
+    if (before.endsWith(' ') && after.startsWith(' ')) {
+      nextText = before + after.slice(1)
+    } else {
+      nextText = before + after
+    }
+    caretOffset = before.length
+  }
+
+  const existingIdx = mentions.findIndex((m) => m.contactId === contactId)
+  const nextMentions =
+    existingIdx === -1
+      ? [...mentions, { id: nextSegId(), type: 'mention' as const, contactId, displayName }]
+      : mentions.map((m, idx) => (idx === existingIdx ? { ...m, displayName } : m))
+
+  return {
+    segments: [...nextMentions, { id: textSegId, type: 'text', text: nextText }],
+    visibleText: nextText,
+    caretOffset,
+  }
+}
+
+/**
+ * Revalidates structured mentions against the current chat kind and active group members:
+ * drops all mentions in DM, drops removed/archived members in project groups, refreshes renamed
+ * member display names, and preserves 100% of visible text.
+ */
+export function reconcileMentionMembers(
+  segments: readonly ComposerSegment[],
+  chatKind: 'dm' | 'project',
+  activeMembers: readonly MentionMemberLike[],
+): ComposerSegment[] {
+  const normalized = normalizeComposerSegments(segments)
+  const textSeg = normalized[normalized.length - 1] as Extract<ComposerSegment, { type: 'text' }>
+  if (chatKind !== 'project') {
+    return [{ ...textSeg }]
+  }
+
+  const memberNames = new Map<Id, string>()
+  for (const member of activeMembers) {
+    memberNames.set(member.id, member.displayName)
+  }
+
+  const nextMentions: Extract<ComposerSegment, { type: 'mention' }>[] = []
+  for (const seg of normalized) {
+    if (seg.type !== 'mention') continue
+    const liveName = memberNames.get(seg.contactId)
+    if (liveName !== undefined) {
+      nextMentions.push({ ...seg, displayName: liveName })
+    }
+  }
+
+  return [...nextMentions, { ...textSeg }]
+}
+
+export function areComposerSegmentsEqual(
+  a: readonly ComposerSegment[],
+  b: readonly ComposerSegment[],
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!
+    const right = b[i]!
+    if (left.type !== right.type) return false
+    if (left.type === 'text' && right.type === 'text') {
+      if (left.text !== right.text) return false
+    } else if (left.type === 'mention' && right.type === 'mention') {
+      if (left.contactId !== right.contactId || left.displayName !== right.displayName) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 export type ComposerKeyEventLike = {
   key: string
   shiftKey: boolean
@@ -182,6 +346,20 @@ export type ComposerKeyEventLike = {
 }
 
 /**
+ * Detects whether a keyboard event is part of an active IME composition (e.g. Chinese pinyin).
+ * Must be checked BEFORE mention picker confirmation, Backspace chip deletion, and Enter send.
+ */
+export function isImeComposingEvent(
+  event: Pick<ComposerKeyEventLike, 'isComposing' | 'keyCode' | 'nativeEvent'>,
+  isImeComposingState = false,
+): boolean {
+  if (isImeComposingState) return true
+  if (event.isComposing || event.nativeEvent?.isComposing) return true
+  if (event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return true
+  return false
+}
+
+/**
  * Determines whether a keydown event should submit the composer message.
  * Strictly blocks Enter during IME composition (Chinese/Japanese/Korean input methods).
  */
@@ -190,11 +368,9 @@ export function shouldSendOnKeyDown(
   mentionMenuOpen: boolean,
   isImeComposingState = false,
 ): boolean {
+  if (isImeComposingEvent(event, isImeComposingState)) return false
   if (mentionMenuOpen) return false
   if (event.key !== 'Enter') return false
   if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
-  if (isImeComposingState) return false
-  if (event.isComposing || event.nativeEvent?.isComposing) return false
-  if (event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return false
   return true
 }

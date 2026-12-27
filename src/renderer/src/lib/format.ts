@@ -257,7 +257,7 @@ export function getApiHealthPresentation(ep: ApiView): ApiHealthPresentation {
     case 'metadata-ok':
       return { tone: 'ok', badge: '连接成功', usable: true, issueText: null }
     case 'unsupported':
-      return { tone: 'muted', badge: '已跳过', usable: false, issueText: null }
+      return { tone: 'muted', badge: '已跳过', usable: true, issueText: null }
     case 'failed':
       return {
         tone: 'error',
@@ -277,7 +277,7 @@ export function isEndpointUsable(
 ): boolean {
   if (isApiEndpoint(ep)) {
     if (ep.archivedAt !== null) return false
-    return ep.health.state === 'ready' || ep.health.state === 'metadata-ok'
+    return getApiHealthPresentation(ep).usable
   }
   return isEndpointReady(cliHealth)
 }
@@ -362,7 +362,7 @@ export function formatErrorCode(code: ErrorCode, fallback?: string): string {
     case ErrorCode.IDEMPOTENCY_CONFLICT:
       return '该条消息已提交，请勿重复修改提交记录。'
     case ErrorCode.ENDPOINT_UNAVAILABLE:
-      return '当前角色所用的本机服务不可用或未登录，请检查服务状态后重试。'
+      return '请在「服务与模型」中检查当前服务。API 服务请点「测试」后再发送。'
     case ErrorCode.LOCK_CONFLICT:
       return '该项目目录正在写入或等待上次停止核实，请稍后再试。'
     case ErrorCode.BASE_CHANGED:
@@ -410,6 +410,8 @@ export function formatErrorCode(code: ErrorCode, fallback?: string): string {
       return '接口地址不安全或格式不正确。'
     case ErrorCode.KEYCHAIN_UNAVAILABLE:
       return '系统密钥保护不可用，请检查系统设置。'
+    case ErrorCode.OUTPUT_TRUNCATED:
+      return '回复达到长度上限，内容可能不完整。可以请对方继续。'
     case ErrorCode.PROTOCOL_ERROR:
       return '服务响应异常，请检查接口类型。'
     case ErrorCode.MODEL_NOT_FOUND:

@@ -155,6 +155,7 @@ type ApiEndpointModalProps = {
   editingEndpoint?: ApiView | null
   onClose: () => void
   onSaved: (endpoint: ApiView, mode: 'create' | 'update') => Promise<void> | void
+  onTestSaved?: (endpoint: ApiView) => Promise<string | undefined>
   onCreateContactForEndpoint?: (endpoint: ApiView) => void
 }
 
@@ -163,6 +164,7 @@ export function ApiEndpointModal({
   editingEndpoint = null,
   onClose,
   onSaved,
+  onTestSaved,
   onCreateContactForEndpoint,
 }: ApiEndpointModalProps) {
   const isEdit = Boolean(editingEndpoint)
@@ -189,6 +191,7 @@ export function ApiEndpointModal({
   const [saving, setSaving] = useState(false)
   const [testFeedback, setTestFeedback] = useState<TestFeedback | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [savedFeedback, setSavedFeedback] = useState<string>()
   const [createdEndpoint, setCreatedEndpoint] = useState<ApiView | null>(null)
 
   // Always wipe in-memory key draft on unmount
@@ -460,9 +463,26 @@ export function ApiEndpointModal({
           <h2 className="mt-3 text-[15px] font-semibold text-[#111111]">
             已添加「{createdEndpoint.label}（{createdEndpoint.model}）」
           </h2>
-          <p className="mt-2 text-[12.5px] text-[#6E6E70] leading-[1.6]">
-            现在可以为这个模型创建多个 AI 好友，各自设置头像、人设、独立记忆（memory.md）与通讯录分组。
+          <p role="status" className="mt-2 text-[12.5px] text-[#6E6E70] leading-[1.6]">
+            {savedFeedback ?? '首次聊天前请测试连接。稍后也可在「服务与模型」中测试。'}
           </p>
+          {onTestSaved && (
+            <button
+              type="button"
+              disabled={testing}
+              className="mt-2 text-[12px] text-[#06994C] hover:underline disabled:opacity-50"
+              onClick={async () => {
+                setTesting(true)
+                try {
+                  setSavedFeedback(await onTestSaved(createdEndpoint))
+                } finally {
+                  setTesting(false)
+                }
+              }}
+            >
+              {testing ? '测试中…' : savedFeedback ? '重新测试' : '测试已保存的服务'}
+            </button>
+          )}
           <div className="mt-5 flex flex-col gap-2">
             <button
               type="button"
@@ -522,7 +542,7 @@ export function ApiEndpointModal({
           {/* Step A: 7 common presets + custom compatible (4x2 balanced grid) */}
           <div>
             <div className="text-[12px] text-[#6E6E70] mb-2">选择服务商</div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 min-[465px]:grid-cols-4 gap-2">
               {API_PRESET_CARDS.map((card) => {
                 const selected = cardId === card.id
                 return (

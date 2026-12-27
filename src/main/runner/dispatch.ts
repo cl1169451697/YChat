@@ -106,6 +106,17 @@ export class DispatchQueue {
     s.tx(() => {
       for (const row of data.ledger.pending()) {
         const r = currentRun(s, row.runId, row.generation)
+        // Startup only, before acquiring new leases. A read-only API call
+        // owns just an in-process HTTP socket, which cannot survive the
+        // previous app instance. Never apply this to a CLI or a write.
+        if (r.state === 'reconciling' && r.error === ErrorCode.DELIVERY_UNKNOWN &&
+            row.stage === 'unknown' && s.get(`SELECT 1 FROM runs a JOIN dispatches d ON d.id=a.dispatch_id
+              JOIN sessions t ON t.id=a.session_id JOIN endpoints e ON e.id=t.endpoint_id
+              JOIN outbox o ON o.run_id=a.id WHERE a.id=? AND d.id=? AND d.mode='read'
+              AND t.native_id IS NULL AND e.provider='api' AND o.receipt IS NULL`, r.id, r.dispatchId)) {
+          data.ledger.settleInTransaction(row, 'failed', ErrorCode.DELIVERY_UNKNOWN)
+          continue
+        }
         if (r.state === 'queued') finish(s, r, 'cancelled', null)
         else if (r.state === 'reconciling' && r.error === ErrorCode.STOP_UNVERIFIED)
           progress(s, r, 'stop_unverified', ErrorCode.STOP_UNVERIFIED)

@@ -14,7 +14,7 @@ export function installMenu(win: BrowserWindow, dispatch: (action: MenuAction) =
       { type: 'separator' },
       action('服务设置', 'open-services', 'CmdOrCtrl+,'),
       action('添加 API 服务', 'open-add-api', 'CmdOrCtrl+Shift+A'),
-      action('检测全部本机工具', 'recheck-services'),
+      ...(mac ? [action('检测全部本机工具', 'recheck-services')] : []),
       { type: 'separator' },
       ...(mac ? [{ role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }] : []),
       { role: 'quit' },

@@ -219,3 +219,33 @@ it('recognizes explicit metadata unsupported without retrying',async () => {
   expect(await probeMetadata(local,signal())).toMatchObject({data:{status:'skipped_unsupported'}})
   expect(requests.map(r => r.method)).toEqual(['GET'])
 })
+
+it.each(['task-list', 'task-management', 'mask-size', 'Authorization: Bearer <token>', 'api_key=<example>'])(
+  'preserves harmless text split across frames: %s', async text => {
+    await server((_, res) => sse(res, [...text].map(c => delta(c)).join('') + end))
+    let visible = ''
+    expect(await streamChat(cloud,input,signal(), async part => { visible += part })).toMatchObject({ ok: true })
+    expect(visible).toBe(text)
+  })
+
+it.each(['sk-abcdefghijk', 'Authorization: Bearer abcdefghijkl', 'api_key=abcdefghijk', key])(
+  'holds sensitive spans before exposing the first fragment, case %#', async text => {
+    await server((_, res) => sse(res, [...text].map(c => delta(c)).join('') + end))
+    let visible = ''
+    expect(await streamChat(cloud,input,signal(), async part => { visible += part }))
+      .toMatchObject({error:{code:'PROTOCOL_ERROR'}})
+    expect(visible).not.toContain(text === key ? key.slice(0,4) : 'abcd')
+  })
+
+it.each(['openai-compatible','anthropic','gemini'] as const)('distinguishes %s output limits from broken streams', async apiProtocol => {
+  const raw = apiProtocol === 'openai-compatible' ? delta('文本','length') + 'data: [DONE]\n\n'
+    : apiProtocol === 'gemini' ? data({candidates:[{content:{parts:[{text:'文本'}]},finishReason:'MAX_TOKENS'}]})
+    : [{type:'message_start'}, {type:'content_block_start',index:0, content_block:{type:'text',text:'文本'}},
+       {type:'content_block_stop',index:0}, {type:'message_delta',delta:{stop_reason:'max_tokens'}},
+       {type:'message_stop'}].map(data).join('')
+  await server((_,res) => sse(res,raw))
+  let visible = ''
+  expect(await streamChat({...cloud,apiPreset:'custom',apiProtocol},input,signal(),async t=>{visible+=t}))
+    .toMatchObject({error:{code:'OUTPUT_TRUNCATED'}})
+  expect(visible).toBe('文本')
+})

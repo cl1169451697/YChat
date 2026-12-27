@@ -1,7 +1,7 @@
 {
   "name": "yxin",
   "productName": "Y信",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "YChat（Y信）是一款在 macOS 上通过项目群聊组织多模型协作的本地桌面应用。",
   "license": "MIT",
   "repository": {

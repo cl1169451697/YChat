@@ -22,6 +22,7 @@ import {
   type Selected,
   type StoredSelection,
 } from '@shared/contracts'
+import type { ComposerDraftStore } from '@renderer/lib/composer-drafts'
 import {
   formatContactListEngineLabel,
   formatErrorCode,
@@ -53,6 +54,7 @@ import {
 type ChatWorkspaceProps = {
   platform?: Platform | undefined
   client?: YxinClient | undefined
+  draftStore?: ComposerDraftStore | undefined
   timeline: TimelineData
   chatSummary?: ChatSummaryV2 | undefined
   contacts: readonly (ContactViewV3 | ContactView)[]
@@ -90,6 +92,7 @@ type ChatWorkspaceProps = {
 export function ChatWorkspace({
   platform = 'darwin',
   client,
+  draftStore,
   timeline,
   chatSummary,
   contacts,
@@ -788,6 +791,7 @@ export function ChatWorkspace({
       {/* Embedded 10px rounded composer card */}
       <ComposerCard
         client={client}
+        draftStore={draftStore}
         chatId={timeline.chat.id}
         chatKind={timeline.chat.kind}
         disabledReason={

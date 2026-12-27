@@ -2,7 +2,7 @@
 
 ## Stage 1 最终修订
 
-- 单屏微信风开箱只检测 Codex、Antigravity、Claude Code。暂缓 Gemini CLI，保持预留态。七张卡覆盖 OpenAI 兼容、DeepSeek、OpenRouter、Ollama、Anthropic Messages、Google Gemini 和自定义接口。SiliconFlow 用自定义 OpenAI 兼容，Google 原生协议可在自定义中选择。500+ 长会话首屏 50 条。
+- macOS 开箱只检测 Codex、Antigravity、Claude Code。Windows 开箱仅提供 API 和本地模型入口。暂缓 Gemini CLI，保持预留态。七张卡覆盖 OpenAI 兼容、DeepSeek、OpenRouter、Ollama、Anthropic Messages、Google Gemini 和自定义接口。SiliconFlow 用自定义 OpenAI 兼容，Google 原生协议可在自定义中选择。500+ 长会话首屏 50 条。
 - `endpoint.testApi` 仅允许免费元数据 GET。404、405 或明确不支持时返回 `status: 'skipped_unsupported'` 并提示直接保存。零生成、零付费测试、零自动重试。保存不联网，正常发消息须另有用户动作与授权。
 - macOS arm64 保留 64px 导航栏和原生交通灯。Windows x64 启用微信 4.0 右上角窗口控制，运行时兼容要求见 §5。electron-builder 产出临时签名 .app / .dmg、NSIS .exe 和 Portable，预留 Apple 正式签名与公证，GitHub Actions 使用 `macos-14` 和 `windows-latest`。禁止自动发布。
 - 本阶段交付契约、迁移、窗口基座及构建能力验证。业务服务和分发流水线分工见 [并行边界](module-boundaries.md)。未执行真实模型调用、正式签名或对外发布。
@@ -107,7 +107,7 @@ UI 的 apiKey 仅为未保存表单字段名，不直接作为 IPC 属性。新�
 #### 测试分支与错误映射
 
 - 已保存项使用 endpointId + configRev。新草稿必须提供完整 CreateApi。编辑草稿同时提供 existingEndpointId + configRev，校验同一用户、有效 API 及当前版本。keep 只允许协议、access、规范源及完整路径与现存配置相同，禁止把旧凭证发往修改后的任意地址。跨源、改路径、改协议重新输入密钥，主进程拒绝不合规的 keep。草稿测试禁止混用已保存分支字段，不写配置、健康缓存、密文、引导或历史，不把草稿结果当保存后的发送许可。
-- 每次测试先复核操作和授权，限制一个在途请求，超时或窗口失效即取消，迟到结果按请求序号及修订丢弃。用单调时钟记录 latencyMs 非负整数，用主进程时间记录 checkedAt。成功文案为「连接成功（响应 N ms），模型调用权限待确认」。只有针对已保存配置的测试更新 health，正常对话成功才进入 ready。新建或 configRev 变化后均为 untested，改标签不重置。metadata-ok 或 ready 且证据新鲜才允许进入常规发送确认，unsupported 仅显示跳过，允许保存。之后的正常对话遵循 §4.4，不得通过测试或保存触发。
+- 每次测试先复核操作和授权，限制一个在途请求，超时或窗口失效即取消，迟到结果按请求序号及修订丢弃。用单调时钟记录 latencyMs 非负整数，用主进程时间记录 checkedAt。成功文案为「连接成功（响应 N ms），模型调用权限待确认」。只有针对已保存配置的测试更新 health，正常对话成功才进入 ready。新建或 configRev 变化后均为 untested，改标签不重置。当前已保存版本的 metadata-ok、ready 或 unsupported 在 5 分钟内允许进入常规发送确认。unsupported 只表示服务明确不支持元数据检测，界面显示「已跳过」，不证明密钥或模型可用。草稿测试、未测试、失败和过期均不放行。之后的正常对话遵循 §4.4，不得通过测试或保存触发。
 - UI 建议名只在设计稿出现，代码统一使用下表右侧常量。错误原因须来自可信状态和白名单结构化字段，禁止猜测或展示供应商文本。
 
 | UI 建议名或场景 | 实际 ErrorCode | 显示含义 |
@@ -120,6 +120,7 @@ UI 的 apiKey 仅为未保存表单字段名，不直接作为 IPC 属性。新�
 | API_UNSAFE_URL | `INVALID_URL` | 地址不安全或发生跳转 |
 | KEYCHAIN_UNAVAILABLE | `KEYCHAIN_UNAVAILABLE` | 系统钥匙串不可用 |
 | 元数据格式错误 | `PROTOCOL_ERROR` | 服务响应异常 |
+| 正常收尾但模型达到长度上限 | `OUTPUT_TRUNCATED` | 保留已有文本并标记回复不完整，服务健康状态不变 |
 
 明确模型或余额原因优先于泛化的状态码。真实错误均为 Result 失败分支，跳过与成功通过 status 区分。
 
@@ -128,7 +129,7 @@ UI 的 apiKey 仅为未保存表单字段名，不直接作为 IPC 属性。新�
 - `contacts.apply` 继续按 endpointId 多对一绑定。每个 contactId 独占名字、头像、人设版本、`contacts/<contactId>/memory.md` 与冲突处理。按 localUser、chatId、contactId、joinedSeq、endpointId、configRev、generation 核验上下文，API 不共享服务端线程，nativeId 为空。两角色同端点并发、离群重入、换钥后不得串记忆。保留群内有权看到的历史与引用。
 - CLI 和 API 分栏、分标签、分健康、分授权。CLI 仍只走原生登录，禁止继承 API 环境或把订阅解释成费用保证。失败、限流、取消和重启均不切目标、不换 Key、不自动重发。群聊仅结构化点名触发，私聊只发给绑定联系人。每次含 API 的 `message.send` 在主进程按真实路由消费一个新手势并原生确认角色、协议、目的地址、模型、请求次数、可能计费和材料范围。同端点两角色即两次请求。附件合并入同一次授权。旧 clientMsgId 命中直接返回已有结果，禁止再次投递。
 - 审核绑定窗口 epoch、chatId、clientMsgId、请求摘要、成员与人设修订、目标配置、材料摘要及绑定版本。事务提交前重算，领取租约及发包前再验。任一接收方失效时整批拒绝入队，已独立发出的请求分别报告。API 只允许 `read`，拒绝两种 write、图片、shell、MCP、工具回调和模型指定路径。保留 `tools:'deny'`。复用 `PackV2` 白名单投影与字节预算，默认不传项目。仅在现有明确单文件读取命令、引用冻结版本或选择文本附件且经逐项披露确认后，提供主进程按读租约核对的相对路径、摘要与受限文本。未列明或已变化的证据禁止发送，禁止把整个快照发出。
-- 在 `DispatchQueue.start` 的 CLI isolate 前分流，HTTP 实现独立传输及取消句柄，复用账本、事件、租约与代次门禁。出站前先落 `outbox.sending`，首个有效服务端事件才确认投递，之后增量按 `sourceSeq`、`eventSeq` 和 pos 去重，仅一次终态。已发而回执不明记 `unknown / DELIVERY_UNKNOWN`，走既有核实路径，无自动重放。取消用 AbortController，封闭后续事件，核实本地流与 socket 已结束再释放资源。无法核实时保留阻塞，不伪造 CLI 进程退出证明。取消不承诺供应商停止计费。
+- 在 `DispatchQueue.start` 的 CLI isolate 前分流，HTTP 实现独立传输及取消句柄，复用账本、事件、租约与代次门禁。出站前先落 `outbox.sending`，首个有效服务端事件才确认投递，之后增量按 `sourceSeq`、`eventSeq` 和 pos 去重，仅一次终态。只读 API 发出后未获回执，本地流和连接关闭后记 `failed / DELIVERY_UNKNOWN`，释放本地读租约，提示可能已执行，禁止自动重放。启动时仅对符合此条件的旧版 `unknown` 记录执行相同收尾，CLI 和写任务沿用原核实路径。取消用 AbortController，封闭后续事件，核实本地流与 socket 已结束再释放资源。无法核实时保留阻塞，不伪造 CLI 进程退出证明。取消不承诺供应商停止计费。
 
 ### 4.5 删除前盘点与无损保留
 

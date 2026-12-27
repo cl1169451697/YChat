@@ -67,7 +67,7 @@ export function OnboardingView({
   )
 
   const isScanning = detecting || onboarding.scan.status === 'running'
-  const hasReadyEngine = readyCliCount > 0
+  const hasReadyEngine = platform !== 'win32' && readyCliCount > 0
 
   return (
     <div
@@ -107,8 +107,11 @@ export function OnboardingView({
             </p>
           </div>
 
-          {/* Local CLI read-only detection list (Codex, Antigravity, Claude Code only) */}
-          <div className="mt-6">
+          {platform === 'win32' ? (
+            <p className="mt-5 text-center text-[12.5px] text-[#6E6E70]">
+              Windows 支持 API 服务和本地 Ollama。本机命令行工具暂仅支持 macOS。
+            </p>
+          ) : <div className="mt-6">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[12.5px] font-medium text-[#444444]">本机 AI 工具检测</span>
               <button
@@ -213,7 +216,7 @@ export function OnboardingView({
             <p className="mt-2 text-[11.5px] text-[#8C8C8C] leading-[1.5]">
               检测仅检查本机安装与登录状态，不会发送聊天消息，也不会保存您的账号密码。
             </p>
-          </div>
+          </div>}
 
           {/* Optional default sample contacts checkbox (shown only when >= 1 CLI engine is ready) */}
           {hasReadyEngine && (
@@ -256,7 +259,7 @@ export function OnboardingView({
               onClick={onOpenAddApi}
               className="w-full h-[38px] rounded-[6px] bg-[#F2F2F3] hover:bg-[#E7E7E9] text-[#191919] text-[13.5px] font-medium transition-colors cursor-pointer disabled:opacity-55"
             >
-              用 API Key 添加模型好友
+              {platform === 'win32' ? '添加 API 或本地模型好友' : '用 API Key 添加模型好友'}
             </button>
           </div>
 

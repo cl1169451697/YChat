@@ -9,14 +9,14 @@
 把 Codex、Antigravity、Claude Code 与各类标准 API / 本地 Ollama 设为微信好友，拉进同一个项目群，`@` 点名接力干活、引用核对审查、浅色看 Diff、不满意一键安全撤回。
 
 <p>
-  <a href="https://github.com/coderwhy/YChat/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/Release-v0.1.0-07C160?style=flat-square" alt="v0.1.0 Release" /></a>
+  <a href="https://github.com/coderwhy/YChat/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/Release-v0.1.1-07C160?style=flat-square" alt="v0.1.1 Release" /></a>
   <img src="https://img.shields.io/badge/macOS-arm64-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS arm64" />
   <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4C8BF5?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <strong><a href="https://github.com/coderwhy/YChat/releases/tag/v0.1.0">立即下载 YChat v0.1.0（macOS / Windows）→</a></strong>
+  <strong><a href="https://github.com/coderwhy/YChat/releases/tag/v0.1.1">立即下载 YChat v0.1.1（macOS / Windows）→</a></strong>
   &nbsp;·&nbsp;
   <a href="#为什么选择-ychat">为什么选择 YChat</a>
   &nbsp;·&nbsp;
@@ -107,15 +107,15 @@ AI 完成受控写盘后，消息下自动附带微信风浅色改动摘要卡�
 
 ## 立即下载与上手指南
 
-### 下载 YChat v0.1.0
+### 下载 YChat v0.1.1
 
-前往 **[YChat v0.1.0 Release 页面](https://github.com/coderwhy/YChat/releases/tag/v0.1.0)** 或直接下载对应平台安装包（同页提供 `mac-SHA256SUMS` 与 `win-SHA256SUMS` 供校验完整性）：
+前往 **[YChat v0.1.1 Release 页面](https://github.com/coderwhy/YChat/releases/tag/v0.1.1)** 或直接下载对应平台安装包（同页提供 `mac-SHA256SUMS` 与 `win-SHA256SUMS` 供校验完整性）：
 
 | 平台 | 下载包 | 说明 |
 | :--- | :--- | :--- |
-| **macOS（Apple 芯片 / arm64）** | [`YChat-arm64.dmg`](https://github.com/coderwhy/YChat/releases/download/v0.1.0/YChat-arm64.dmg) | 挂载后将 `YChat.app` 拖入「应用程序」目录即可；支持本机 CLI（Codex / Antigravity / Claude Code）与标准 API / 本地 Ollama |
-| **Windows x64（安装版）** | [`YChat-Install-x64.exe`](https://github.com/coderwhy/YChat/releases/download/v0.1.0/YChat-Install-x64.exe) | 标准安装向导；支持标准 API 与本地 Ollama 聊天，并提供本机 CLI 检测 |
-| **Windows x64（便携版）** | [`YChat-Portable-x64.exe`](https://github.com/coderwhy/YChat/releases/download/v0.1.0/YChat-Portable-x64.exe) | 免安装双击即用（数据仍保存在本机用户目录） |
+| **macOS（Apple 芯片 / arm64）** | [`YChat-arm64.dmg`](https://github.com/coderwhy/YChat/releases/download/v0.1.1/YChat-arm64.dmg) | 挂载后将 `YChat.app` 拖入「应用程序」目录即可；支持本机 CLI（Codex / Antigravity / Claude Code）与标准 API / 本地 Ollama |
+| **Windows x64（安装版）** | [`YChat-Install-x64.exe`](https://github.com/coderwhy/YChat/releases/download/v0.1.1/YChat-Install-x64.exe) | 通过安装向导安装，支持标准 API 与本地 Ollama 聊天 |
+| **Windows x64（便携版）** | [`YChat-Portable-x64.exe`](https://github.com/coderwhy/YChat/releases/download/v0.1.1/YChat-Portable-x64.exe) | 免安装双击即用（数据仍保存在本机用户目录） |
 
 > **首次打开提示**
 > - **macOS**：当前开源发布包采用临时签名（未经 Apple 公证）。首次打开如遇安全拦截，请在「访达」中**右键**应用图标选择「打开」，或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
@@ -124,10 +124,10 @@ AI 完成受控写盘后，消息下自动附带微信风浅色改动摘要卡�
 
 ### 3 步快速开始
 
-1. **打开应用，完成零门槛探测**
-   首次启动自动只读检测本机已安装工具（不发消息、不存密码）。macOS 若已登录 Codex / Antigravity（`agy 1.5.5+`）/ Claude Code，验证后可勾选一键创建「开发」「审查」示例好友。
+1. **打开应用，选择服务**
+   Windows 可直接添加 API 或本地 Ollama。macOS 会只读检测本机工具，若已登录 Codex / Antigravity（`agy 1.5.5+`）/ Claude Code，验证后可勾选一键创建「开发」「审查」示例好友。
 2. **选用本机账号，或添加 API / Ollama 好友**
-   点击左上角头像打开「服务与模型」，可随时检测本机服务，或点击「+ 添加 API」接入 OpenAI、DeepSeek、Anthropic、Gemini、OpenRouter、硅基流动或免密本地 Ollama；再到「通讯录」按分组给不同角色设定头像、人设与独立 `memory.md`。
+   在「服务与模型」中添加 API 或本地 Ollama，保存后点击「测试已保存的服务」。若显示「已跳过」，仍可在发送时确认调用。检测结果有效期为 5 分钟，过期后请重新测试。再到「通讯录」给不同角色设定头像、人设与独立 `memory.md`。
 3. **建群 `@` 接力协作**
    在聊天栏点击 `+` 创建项目群并绑定本地目录（首次试用建议选空目录），写好群公告；输入 `@` 点名「开发」给出实现，再在其回复上点击「引用」并 `@` 「审查」检查边界条件。需要落盘时再手动勾选「允许本次写文件」，写前核对确认，写后看 Diff 或一键撤回。
 

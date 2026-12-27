@@ -2,7 +2,7 @@ import { ErrorCode, type CodeVersion } from '@shared/contracts'
 import type { createApiEndpoints } from '../api-endpoints'
 import { streamChat } from '../api-transport'
 import { guard, type ApiLease, type Ticket } from '../conversations/leases'
-import { currentRun, progress } from '../conversations/run-state'
+import { currentRun } from '../conversations/run-state'
 import { driverPrompt } from '../drivers'
 import type { TokenBudget } from '../router/context'
 import { authorized, DataError, fail, type YxinData } from '../storage'
@@ -100,9 +100,11 @@ export async function deliverApi(data: YxinData, ticket: Ticket, api: ApiDispatc
     if (r.state === 'stopping') return ledger.settleInTransaction(ticket, 'cancelled')
     if (posted && !received && (failure === ErrorCode.NETWORK_ERROR || failure === ErrorCode.PROBE_TIMEOUT ||
       failure === ErrorCode.UNAUTHORIZED || failure === ErrorCode.PROTOCOL_ERROR)) {
-      s.run("UPDATE outbox SET stage='unknown',rev=rev+1 WHERE run_id=? AND stage='sending'", runId)
-      progress(s, r, 'reconciling', ErrorCode.DELIVERY_UNKNOWN)
-      return
+      // The HTTP task above has drained and closed its socket. A missing
+      // remote receipt is not a local writer. Keep the uncertainty on the
+      // failed reply, close the outbox and never retry this clientMsgId.
+      authorized(ticket.mode === 'read' && draining)
+      return ledger.settleInTransaction(ticket, 'failed', ErrorCode.DELIVERY_UNKNOWN)
     }
     ledger.settleInTransaction(ticket, failure ? 'failed' : 'succeeded', failure)
   })

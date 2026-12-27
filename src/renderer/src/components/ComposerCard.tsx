@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ErrorCode,
   type ContactGroup,
@@ -13,18 +13,26 @@ import {
   type Selected,
 } from '@shared/contracts'
 import {
+  areComposerSegmentsEqual,
   createEmptySegments,
   detectMentionTrigger,
   extractMentionContactIds,
+  getVisibleText,
   hasComposerContent,
-  insertStructuredMention,
+  insertMentionKeepingText,
+  isImeComposingEvent,
+  reconcileMentionMembers,
   removeLastMention,
   removeMentionById,
   segmentsToMessageParts,
+  setVisibleText,
   shouldSendOnKeyDown,
-  updateTrailingText,
   type ComposerSegment,
 } from '@renderer/lib/composer-model'
+import {
+  createComposerDraftStore,
+  type ComposerDraftStore,
+} from '@renderer/lib/composer-drafts'
 import {
   formatBytes,
   formatErrorCode,
@@ -56,6 +64,7 @@ export type PendingAttachment = {
 
 type ComposerCardProps = {
   client?: YxinClient | undefined
+  draftStore?: ComposerDraftStore | undefined
   chatId: Id
   chatKind: 'dm' | 'project'
   disabledReason: string | null
@@ -87,6 +96,7 @@ type ComposerCardProps = {
 
 export function ComposerCard({
   client,
+  draftStore,
   chatId,
   chatKind,
   disabledReason,
@@ -110,8 +120,16 @@ export function ComposerCard({
   onSend,
   initialMentionMenuOpen = false,
 }: ComposerCardProps) {
+  const [fallbackDraftStore] = useState(createComposerDraftStore)
+  const activeDraftStore = draftStore ?? fallbackDraftStore
   const [height, setHeight] = useState(130)
-  const [segments, setSegments] = useState<ComposerSegment[]>(() => createEmptySegments())
+  // A receipt can arrive after the user has left and reopened this chat.
+  const snapshot = () => activeDraftStore.snapshot(chatId)
+  const stored = useSyncExternalStore(activeDraftStore.subscribe, snapshot, snapshot)
+  const segments = useMemo(
+    () => stored ? reconcileMentionMembers(stored, chatKind, groupMembers) : createEmptySegments(),
+    [stored, chatKind, groupMembers],
+  )
   const [writeEnabled, setWriteEnabled] = useState(false)
   const [writeFiles, setWriteFiles] = useState<PathRequest[]>([{ op: 'create', path: '' }])
   const [focused, setFocused] = useState(false)
@@ -136,14 +154,40 @@ export function ComposerCard({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const resizeOriginRef = useRef<{ startY: number; startH: number } | null>(null)
+  const mountedRef = useRef(true)
+  const activeChatIdRef = useRef(chatId)
+  activeChatIdRef.current = chatId
+  const isComposingRef = useRef(false)
+  const latestQuotedIdRef = useRef<Id | null>(quotedMessage?.id ?? null)
+  latestQuotedIdRef.current = quotedMessage?.id ?? null
+  const latestPendingAttachmentsRef = useRef(pendingAttachments)
+  latestPendingAttachmentsRef.current = pendingAttachments
+  const latestWriteSignatureRef = useRef<string | null>(
+    writeEnabled && chatKind === 'project' ? JSON.stringify(writeFiles) : null,
+  )
+  latestWriteSignatureRef.current =
+    writeEnabled && chatKind === 'project' ? JSON.stringify(writeFiles) : null
+  const prevChatScopeRef = useRef(`${chatId}:${chatKind}:${initialMentionMenuOpen ? '1' : '0'}`)
   const mockClient = client ? asMockYxinClient(client) : null
 
   useEffect(() => {
-    setSegments(createEmptySegments())
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    const scopeKey = `${chatId}:${chatKind}:${initialMentionMenuOpen ? '1' : '0'}`
+    if (prevChatScopeRef.current === scopeKey) return
+    prevChatScopeRef.current = scopeKey
+
     setWriteEnabled(false)
     setWriteFiles([{ op: 'create', path: '' }])
     setLocalGuidance(null)
     setDraggingOver(false)
+    isComposingRef.current = false
+    setIsComposing(false)
     setMentionMenu({
       open: initialMentionMenuOpen && chatKind === 'project',
       query: '',
@@ -152,6 +196,12 @@ export function ComposerCard({
       activeIndex: 0,
     })
   }, [chatId, chatKind, initialMentionMenuOpen])
+
+  useEffect(() => {
+    if (stored && !areComposerSegmentsEqual(stored, segments)) {
+      activeDraftStore.reconcile(chatId, chatKind, groupMembers)
+    }
+  }, [activeDraftStore, chatId, chatKind, groupMembers, stored, segments])
 
   const groupById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups])
   const endpointById = useMemo(
@@ -188,10 +238,11 @@ export function ComposerCard({
   const mentionPills = segments.filter(
     (s): s is Extract<ComposerSegment, { type: 'mention' }> => s.type === 'mention',
   )
-  const trailingText = (() => {
-    const last = segments[segments.length - 1]
-    return last && last.type === 'text' ? last.text : ''
-  })()
+  const visibleText = getVisibleText(segments)
+
+  const commitUserSegments = (next: ComposerSegment[]) => {
+    activeDraftStore.save(chatId, next)
+  }
 
   const mentionTargetIds = useMemo(() => extractMentionContactIds(segments), [segments])
 
@@ -285,21 +336,26 @@ export function ComposerCard({
       mentionMenu.startOffset !== null
         ? { startOffset: mentionMenu.startOffset, caretOffset: mentionMenu.caretOffset }
         : undefined
-    const res = insertStructuredMention(segments, member.id, member.displayName, trigger)
-    setSegments(res.segments)
+    const res = insertMentionKeepingText(
+      segments,
+      member.id,
+      member.displayName,
+      trigger,
+    )
+    commitUserSegments(res.segments)
     setMentionMenu({ open: false, query: '', startOffset: null, caretOffset: 0, activeIndex: 0 })
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (el) {
         el.focus()
-        const pos = res.focusText.length
+        const pos = Math.min(res.caretOffset, el.value.length)
         el.setSelectionRange(pos, pos)
       }
     })
   }
 
   const handleTextChange = (nextVal: string, caret: number) => {
-    setSegments((prev) => updateTrailingText(prev, nextVal))
+    commitUserSegments(setVisibleText(segments, nextVal))
     if (chatKind === 'project') {
       const trigger = detectMentionTrigger(nextVal, caret)
       if (trigger) {
@@ -318,10 +374,19 @@ export function ComposerCard({
 
   const handleSubmit = async () => {
     if (!canSubmit) return
-    const parts = segmentsToMessageParts(segments)
+    const currentSegments = activeDraftStore.reconcile(chatId, chatKind, groupMembers)
+    const parts = segmentsToMessageParts(currentSegments)
     if (parts.length === 0 && pendingAttachments.length === 0) return
 
-    const wasZeroMentionProject = chatKind === 'project' && mentionTargetIds.length === 0
+    const submittedChatId = chatId
+    const submittedDraftStore = activeDraftStore
+    const submittedDraftRev = submittedDraftStore.getRev(submittedChatId)
+    const submittedQuoteId = quotedMessage?.id ?? null
+    const submittedAttachmentKeys = pendingAttachments.map((a) => a.key)
+    const submittedWriteSignature =
+      writeEnabled && chatKind === 'project' ? JSON.stringify(writeFiles) : null
+    const wasZeroMentionProject =
+      chatKind === 'project' && extractMentionContactIds(currentSegments).length === 0
 
     const payload: {
       parts: MessagePart[]
@@ -346,18 +411,47 @@ export function ComposerCard({
     }
 
     const accepted = await onSend(payload)
-    // Strictly preserve text, quote, and attachments on REV_CONFLICT or cancel!
-    if (accepted) {
-      setSegments(createEmptySegments())
+    // Strictly preserve text, mentions, quote, attachments, and write scope on failure/cancel!
+    if (!accepted) return
+
+    const clearedDraft = submittedDraftStore.clearIfUnchanged(
+      submittedChatId,
+      submittedDraftRev,
+    )
+    if (!mountedRef.current || activeChatIdRef.current !== submittedChatId) {
+      return
+    }
+
+    if (clearedDraft) setLocalGuidance(null)
+    if (
+      submittedWriteSignature !== null &&
+      latestWriteSignatureRef.current === submittedWriteSignature
+    ) {
       setWriteEnabled(false)
       setWriteFiles([{ op: 'create', path: '' }])
-      setLocalGuidance(null)
+    }
+    if (submittedQuoteId !== null && latestQuotedIdRef.current === submittedQuoteId) {
       onClearQuote()
-      onClearPendingAttachments()
-      if (wasZeroMentionProject) {
-        setMemoFlash(true)
-        setTimeout(() => setMemoFlash(false), 2400)
+    }
+    if (submittedAttachmentKeys.length > 0) {
+      const submittedSet = new Set(submittedAttachmentKeys)
+      const currentAttachments = latestPendingAttachmentsRef.current
+      if (
+        currentAttachments.length > 0 &&
+        currentAttachments.every((item) => submittedSet.has(item.key))
+      ) {
+        onClearPendingAttachments()
+      } else {
+        for (const key of submittedAttachmentKeys) {
+          onRemovePendingAttachment(key)
+        }
       }
+    }
+    if (wasZeroMentionProject) {
+      setMemoFlash(true)
+      setTimeout(() => {
+        if (mountedRef.current) setMemoFlash(false)
+      }, 2400)
     }
   }
 
@@ -789,7 +883,7 @@ export function ComposerCard({
                     aria-label={`移除提及 ${pill.displayName}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      setSegments((prev) => removeMentionById(prev, pill.id))
+                      commitUserSegments(removeMentionById(segments, pill.id))
                     }}
                     className="text-[#4B8A65] hover:text-[#0B5D2A] cursor-pointer"
                   >
@@ -802,11 +896,15 @@ export function ComposerCard({
 
           <textarea
             ref={textareaRef}
-            value={trailingText}
+            value={visibleText}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onCompositionStart={() => setIsComposing(true)}
+            onCompositionStart={() => {
+              isComposingRef.current = true
+              setIsComposing(true)
+            }}
             onCompositionEnd={(e) => {
+              isComposingRef.current = false
               setIsComposing(false)
               handleTextChange(
                 e.currentTarget.value,
@@ -830,6 +928,10 @@ export function ComposerCard({
               }
             }}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e, isComposing || isComposingRef.current)) {
+                return
+              }
+
               if (mentionMenu.open && chatKind === 'project') {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
@@ -855,7 +957,11 @@ export function ComposerCard({
                   return
                 }
                 if (e.key === 'Enter' || e.key === 'Tab') {
-                  const chosen = filteredCandidates[mentionMenu.activeIndex]
+                  const safeIdx =
+                    filteredCandidates.length > 0
+                      ? Math.min(mentionMenu.activeIndex, filteredCandidates.length - 1)
+                      : 0
+                  const chosen = filteredCandidates[safeIdx]
                   if (chosen) {
                     e.preventDefault()
                     handleSelectCandidate(chosen)
@@ -876,11 +982,11 @@ export function ComposerCard({
                 e.currentTarget.selectionEnd === 0
               ) {
                 e.preventDefault()
-                setSegments((prev) => removeLastMention(prev))
+                commitUserSegments(removeLastMention(segments))
                 return
               }
 
-              if (shouldSendOnKeyDown(e, mentionMenu.open, isComposing)) {
+              if (shouldSendOnKeyDown(e, mentionMenu.open, isComposing || isComposingRef.current)) {
                 e.preventDefault()
                 void handleSubmit()
               }
@@ -914,7 +1020,7 @@ export function ComposerCard({
                     open: !prev.open,
                     query: '',
                     startOffset: null,
-                    caretOffset: trailingText.length,
+                    caretOffset: textareaRef.current?.selectionStart ?? visibleText.length,
                     activeIndex: 0,
                   }))
                   textareaRef.current?.focus()
