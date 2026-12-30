@@ -230,11 +230,13 @@ function validateApiUrl(apiBase: string, access: 'https-key' | 'loopback-none'):
     return false
   }
   if (access === 'loopback-none') {
-    if (!/^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}(?:\/|$)/.test(trimmed)) return false
+    if (!/^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}(?:\/|$)/i.test(trimmed)) return false
   } else {
-    if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9]\d{0,4})?(?:\/|$)/.test(trimmed)) {
-      return false
-    }
+    const lanHttp =
+      /^http:\/\/(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}):[1-9]\d{0,4}(?:\/|$)/.test(trimmed)
+    const publicHttps =
+      /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9]\d{0,4})?(?:\/|$)/i.test(trimmed)
+    if (!lanHttp && !publicHttps) return false
   }
   try {
     const url = new URL(trimmed)

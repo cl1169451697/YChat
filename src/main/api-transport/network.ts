@@ -48,24 +48,50 @@ export function publicAddress(ip: string) {
   return isIP(ip) === 6 && global6.check(ip, 'ipv6') && !reserved.check(ip, 'ipv6')
 }
 
+export function privateLanAddress(ip: string) {
+  if (isIP(ip) !== 4) return false
+  const octets = ip.split('.').map(Number)
+  const [a, b] = [octets[0]!, octets[1]!]
+  return (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  )
+}
 // Pin one approved address. No HTTP client, key lookup or application bytes
 // until the socket has connected and (for HTTPS) authenticated the peer.
 export async function dial(url: URL, signal: AbortSignal, own: (socket: Socket) => void) {
-  const local = url.protocol === 'http:'
-  const rows = local ? [{ address: '127.0.0.1', family: 4 }] :
+  const loopback = url.protocol === 'http:' &&
+    /^(localhost|127\.0\.0\.1)$/i.test(url.hostname)
+  const lanHttp = url.protocol === 'http:' && !loopback
+  ensure(url.protocol === 'https:' || url.protocol === 'http:', Code.INVALID_URL)
+  const rows = loopback ? [{ address: '127.0.0.1', family: 4 }] :
     await lookup(url.hostname, { all: true, verbatim: true })
   signal.throwIfAborted()
   ensure(rows.length, Code.NETWORK_ERROR)
-  ensure(local || rows.every(r => isIP(r.address) === r.family && publicAddress(r.address)), Code.INVALID_URL)
+  if (lanHttp) {
+    ensure(
+      isIP(url.hostname) === 4 &&
+      rows.every(r => isIP(r.address) === 4 && privateLanAddress(r.address)),
+      Code.INVALID_URL
+    )
+  } else if (!loopback) {
+    ensure(rows.every(r => isIP(r.address) === r.family && publicAddress(r.address)), Code.INVALID_URL)
+  }
   const { address, family } = rows[0]!
-  const port = Number(url.port || (local ? 80 : 443))
+  const port = Number(url.port || (url.protocol === 'http:' ? 80 : 443))
   const options = { host: address, family, port, signal }
-  const socket = local ? connect(options) : secureConnect({ ...options, servername: url.hostname,
-    rejectUnauthorized: true, ALPNProtocols: ['http/1.1'] })
+  const socket = url.protocol === 'http:' ? connect(options) :
+    secureConnect({ ...options, servername: url.hostname,
+      rejectUnauthorized: true, ALPNProtocols: ['http/1.1'] })
   own(socket)
   socket.on('error', () => {}) // errors during key resolution must not escape
-  await once(socket, local ? 'connect' : 'secureConnect', { signal })
-  ensure(local || 'authorized' in socket && socket.authorized, Code.NETWORK_ERROR)
+  await once(socket, url.protocol === 'http:' ? 'connect' : 'secureConnect', { signal })
+  ensure(
+    url.protocol === 'http:' ||
+    ('authorized' in socket && socket.authorized),
+    Code.NETWORK_ERROR
+  )
   const peer = new BlockList()
   const kind = family === 6 ? 'ipv6' : 'ipv4'
   peer.addAddress(address, kind)

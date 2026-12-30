@@ -45,9 +45,14 @@ function validDraft(input: ApiDraft): boolean {
   if (apiProtocol === 'gemini' && !/^[\w-][\w.-]*$/.test(model)) return false
   const local = input.access === 'loopback-none'
   if (!local && apiPreset !== 'custom' && apiBase !== API_PRESETS[apiPreset].apiBase) return false
-  if (local && !/^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}(?:\/|$)/.test(apiBase)) return false
-  if (!local && !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9]\d{0,4})?(?:\/|$)/.test(apiBase))
-    return false
+  const loopbackHttp =
+    /^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}(?:\/|$)/i.test(apiBase)
+  const lanHttp =
+    /^http:\/\/(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}):[1-9]\d{0,4}(?:\/|$)/.test(apiBase)
+  const publicHttps =
+    /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9]\d{0,4})?(?:\/|$)/i.test(apiBase)
+  if (local && !loopbackHttp) return false
+  if (!local && !lanHttp && !publicHttps) return false
   try {
     const url = new URL(apiBase)
     return !/[?#\\%]/.test(apiBase) && !/\.(localhost|local|internal|home|lan)$/.test(url.hostname) &&
